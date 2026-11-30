@@ -79,6 +79,7 @@ class ClaudeWorker:
             cfg.brain.claude.worker_model, WORKER_PROMPT.format(name=cfg.name),
             tools="default", setting_sources="user", use_mcp=use_mcp, cwd=str(HOME),
             claude_cmd=claude_cmd, chrome=cfg.brain.claude.chrome, role="worker")
+        self.session.idle_s = cfg.unload_after_s
         self.progress_every_s = PROGRESS_EVERY_S
         self._jobs: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
         self._events: asyncio.Queue[WorkerEvent] = asyncio.Queue()

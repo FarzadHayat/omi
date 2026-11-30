@@ -12,6 +12,7 @@ import collections
 import contextlib
 import importlib.util
 import json
+import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -22,6 +23,8 @@ from omi.brain.local import Cancelled, race
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 INTERRUPT_GRACE_S = 2.0  # after this the process is killed and restarted warm
 EOF = {"type": "_eof"}
+
+log = logging.getLogger(__name__)
 
 
 def omi_mcp_available() -> bool:
@@ -68,6 +71,12 @@ class ClaudeSession:
         self._started_at = 0.0
         self._closing = False
         self.min_life_s = 5.0  # a process that dies younger than this is not auto-restarted
+        # Stop the process (and its MCP server) after this long without a turn; the next
+        # turn, or wake(), starts it again (under 1 s). 0 keeps it running.
+        self.idle_s = 0.0
+        self._idle_timer: asyncio.Task | None = None
+        self._last_used = 0.0
+        self._idled = False  # stopped for being idle, not closed: wake() may start it
 
     def command(self) -> list[str]:
         cmd = [
@@ -122,6 +131,8 @@ class ClaudeSession:
         self._reader = asyncio.create_task(self._read(self._proc))
         self._stderr_task = asyncio.create_task(self._read_stderr(self._proc))
         await asyncio.wait_for(self._control({"subtype": "initialize", "hooks": None}), 60.0)
+        self._idled = False
+        self._arm_idle()
 
     async def restart(self, system_prompt: str | None = None) -> None:
         changed = system_prompt is not None and system_prompt != self.system_prompt
@@ -136,6 +147,8 @@ class ClaudeSession:
 
     async def close(self) -> None:
         self._closing = True
+        self._idled = False
+        self._disarm_idle()
         # A start still on its way would spawn a process after the kill below.
         if self._starting is not None and not self._starting.done():
             await asyncio.gather(asyncio.shield(self._starting), return_exceptions=True)
@@ -156,6 +169,48 @@ class ClaudeSession:
             if task is not asyncio.current_task():
                 task.cancel()
         self._fail_turn()
+
+    # --- idle stop ---
+
+    def _arm_idle(self) -> None:
+        """Note activity now, and keep one watcher running while a process is up."""
+        self._last_used = time.monotonic()
+        if self.idle_s > 0 and (self._idle_timer is None or self._idle_timer.done()):
+            self._idle_timer = asyncio.ensure_future(self._stop_when_idle())
+
+    def _disarm_idle(self) -> None:
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
+
+    async def _stop_when_idle(self) -> None:
+        while True:
+            await asyncio.sleep(max(1.0, self._last_used + self.idle_s - time.monotonic()))
+            if not self.alive:
+                return  # gone or closed; the next spawn starts a new watcher
+            busy = self._turn_done is not None and not self._turn_done.done()
+            if busy or (self._starting is not None and not self._starting.done()):
+                self._last_used = time.monotonic()
+                continue
+            if time.monotonic() - self._last_used >= self.idle_s:
+                break
+        self._closing = True  # so the reader does not restart it
+        await self._kill()
+        self._idled = True
+        log.info("claude %s stopped after %.0f s idle", self.role, self.idle_s)
+
+    @property
+    def idled(self) -> bool:
+        return self._idled
+
+    def wake(self) -> None:
+        """The user is about to ask something: start a process stopped for being idle,
+        without waiting for it, so it is ready by the time the request is."""
+        if not self._idled or self.alive or (self._starting is not None and not self._starting.done()):
+            return
+        self._idled = False
+        self._starting = asyncio.ensure_future(self._spawn())
+        self._starting.add_done_callback(lambda f: f.cancelled() or f.exception())
 
     async def _ensure_ready(self) -> None:
         """Wait out an interrupted turn, then make sure a process is up."""
@@ -246,6 +301,14 @@ class ClaudeSession:
         """Run one turn. Yields raw stream-json messages, ending with the result.
         Ends early, with no result, once interrupt() is called. A process that died
         since the last turn is replaced once before the turn is given up."""
+        self._arm_idle()
+        try:
+            async for msg in self._send(content):
+                yield msg
+        finally:
+            self._arm_idle()
+
+    async def _send(self, content: str) -> AsyncIterator[dict[str, Any]]:
         q: asyncio.Queue = asyncio.Queue()
         for attempt in (1, 2):
             await self._ensure_ready()

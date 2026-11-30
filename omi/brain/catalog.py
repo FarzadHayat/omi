@@ -137,7 +137,9 @@ def _load_cli_models(provider: str) -> list[dict[str, str]]:
     if shutil.which(provider) is None:
         return []
     if provider == "opencode":
-        names = [ln.strip() for ln in _run(["opencode", "models"]).splitlines() if ln.strip()]
+        # --standalone: a plain `opencode models` leaves OpenCode's background service
+        # running (about 330 MB) for good, only to list model names.
+        names = [ln.strip() for ln in _run(["opencode", "models", "--standalone"]).splitlines() if ln.strip()]
         free = [n for n in names if n.endswith("-free") or n == "opencode/big-pickle"]
         return [{"value": n, "label": n.replace("opencode-go/", "go: ").replace("opencode/", "") + " · free"}
                 for n in free]

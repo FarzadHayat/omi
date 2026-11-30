@@ -407,12 +407,24 @@ class Session:
         sending audio). Talks over the assistant, unless a yes/no question is waiting."""
         if self._question is None or self._question.future.done():
             await self.stop()
+        self._wake_engines()
         stt = self.stt
         utt = _Utterance(monotonic(), stt, is_streaming(stt))
         if utt.streaming:
             utt.feeds.append(self._stt_serial.submit(stt.start))
         self._utt = utt
         await self.set_listening(True)
+
+    def _wake_engines(self) -> None:
+        """Start loading whatever was freed for being idle (speech models, the talker's
+        process) while the user is still talking, so the reply does not wait for it."""
+        wake = getattr(self.brain, "wake", None)
+        if wake is not None:
+            wake()
+        for engine in (self.stt, self.tts):
+            loaded = getattr(engine, "loaded", True)
+            if not loaded:
+                threading.Thread(target=engine.preload, name="omi-preload", daemon=True).start()
 
     def feed_audio(self, pcm: np.ndarray) -> None:
         """Add captured audio (float32 mono 16 kHz) to the open utterance. Returns at once;

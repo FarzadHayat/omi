@@ -563,3 +563,19 @@ async def test_whole_engine_utterance_transcribes_all_chunks(tmp_path):
     res = await s.end_utterance()
     assert seen == [4800] and res.user_text == "hello there"
     await s.close()
+
+
+async def test_talking_starts_loading_what_idle_time_freed(tmp_path):
+    from omi.lazy import LazySTT
+
+    loads, woke = [], []
+    stt = LazySTT("stt", lambda: loads.append(1) or FakeSTT("hello there"), idle_s=60)
+    s, _ = make(tmp_path)
+    s.stt = stt
+    s.brain.wake = lambda: woke.append(1)
+    await s.begin_utterance()  # loads while the user is still talking
+    await wait_for(lambda: stt.loaded)
+    s.feed_audio(np.zeros(1600, np.float32))
+    res = await s.end_utterance()
+    assert res.user_text == "hello there" and loads == [1] and woke == [1]
+    await s.close()

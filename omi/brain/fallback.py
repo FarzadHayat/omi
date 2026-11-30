@@ -175,6 +175,12 @@ class FallbackBrain:
                 except Exception:
                     log.exception("fallback notice failed")
 
+    def wake(self) -> None:
+        """Start the preferred brain again if it was stopped for being idle."""
+        wake = getattr(self._brains.get(self._order()[0]), "wake", None)
+        if wake is not None:
+            wake()
+
     async def cancel(self) -> None:
         if self._current is not None:
             await self._current.cancel()

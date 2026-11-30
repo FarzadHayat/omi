@@ -8,9 +8,12 @@ the newest user message instead of the system prompt.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import os
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable
 from typing import Any, TypeVar
@@ -23,6 +26,8 @@ from omi.brain.llama_server import LlamaServer
 from omi.config import LocalLlmConfig
 from omi.events import BrainEvent, TextDelta, ToolEnd, ToolStart, TurnContext, TurnDone
 from omi.tools.base import NOT_CONFIRMED, ToolRegistry
+
+log = logging.getLogger(__name__)
 
 MAX_ROUNDS = 4
 REFUSED_REPLY = "Okay, I left it alone."
@@ -139,7 +144,7 @@ class LocalBrain:
     name = "local"
 
     def __init__(self, cfg: LocalLlmConfig, registry: ToolRegistry, assistant_name: str = "Omi",
-                 max_tokens: int = 400) -> None:
+                 max_tokens: int = 400, idle_s: float = 0.0) -> None:
         self.cfg = cfg
         self.registry = registry
         self.max_tokens = max_tokens
@@ -150,6 +155,15 @@ class LocalBrain:
         self._memory = ""
         self._sent: tuple[str, list[dict[str, Any]]] | None = None  # (session id, history sent last turn)
         self.error: str | None = None  # why the last start failed; shown in status
+        # Stop our llama-server (and free its model) after this long without a turn; the
+        # next turn, or wake(), starts it again. 0 keeps it running. A server Omi did not
+        # start (base_url set) is never touched.
+        self.idle_s = idle_s
+        self._last_used = 0.0
+        self._idle_timer: asyncio.Task[None] | None = None
+        self._waking: asyncio.Task[None] | None = None
+        self._busy = 0  # turns running now
+        self._idled = False  # stopped for being idle (not closed): start() leaves it stopped
 
     # --- request building ---
 
@@ -221,6 +235,13 @@ class LocalBrain:
 
     async def start(self, memory_context: str = "") -> None:
         self._memory = memory_context
+        if self._idled:
+            return  # stays stopped until a turn or wake() needs it; it warms up then
+        await self._start(memory_context)
+
+    async def _start(self, memory_context: str) -> None:
+        self._memory = memory_context
+        self._idled = False
         try:
             if self._server is not None:
                 await self._server.start()
@@ -237,12 +258,50 @@ class LocalBrain:
                                     headers=self._headers())
         except httpx.HTTPError:
             pass  # a cold first turn is better than no assistant
+        self._arm_idle()
+
+    # --- idle stop ---
+
+    def _arm_idle(self) -> None:
+        """Note activity now, and keep one watcher running while our server is up."""
+        self._last_used = time.monotonic()
+        if self.idle_s > 0 and self._server is not None and (self._idle_timer is None or self._idle_timer.done()):
+            self._idle_timer = asyncio.ensure_future(self._stop_when_idle())
+
+    async def _stop_when_idle(self) -> None:
+        while True:
+            await asyncio.sleep(max(1.0, self._last_used + self.idle_s - time.monotonic()))
+            if self._client is None:
+                return  # closed meanwhile
+            if self._busy or (self._waking is not None and not self._waking.done()):
+                self._last_used = time.monotonic()
+                continue
+            if time.monotonic() - self._last_used >= self.idle_s:
+                break
+        client, self._client = self._client, None  # the next turn starts it again
+        self._idled = True
+        await client.aclose()
+        if self._server is not None:
+            await self._server.close()
+        log.info("local model stopped after %.0f s idle", self.idle_s)
+
+    def wake(self) -> None:
+        """The user is about to ask something: start a server stopped for being idle,
+        without waiting, so the model is loading while they talk."""
+        if not self._idled:
+            return
+        if self._waking is None or self._waking.done():
+            self._waking = asyncio.ensure_future(self._start(self._memory))
+            self._waking.add_done_callback(lambda f: f.cancelled() or f.exception())
 
     async def cancel(self) -> None:
         self._cancel.set()
 
     async def close(self) -> None:
         self._cancel.set()
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None and timer is not asyncio.current_task():
+            timer.cancel()
         if self._client is not None:
             await self._client.aclose()
             self._client = None
@@ -259,12 +318,21 @@ class LocalBrain:
             {"role": "user", "content": with_recalled(user_text, new_recall(ctx.recalled, ctx.history, user_text))},
         ]
         done = TurnDone()
+        self._busy += 1
+        self._arm_idle()
         try:
+            if self._waking is not None and not self._waking.done():
+                try:
+                    await race(asyncio.shield(self._waking), cancel)
+                except Cancelled:
+                    raise
+                except Exception:
+                    pass  # a failed wake is retried just below
             if self._client is None or self.error:
                 # The last start failed (model missing, server crashed): try again now,
                 # so fixing the cause needs no daemon restart.
                 try:
-                    await race(self.start(ctx.memory_context), cancel)
+                    await race(self._start(ctx.memory_context), cancel)
                 except Cancelled:
                     raise
                 except Exception as exc:
@@ -317,6 +385,9 @@ class LocalBrain:
             done = TurnDone(cancelled=True)
         except Exception as exc:  # network or server trouble ends the turn, never the daemon
             done = TurnDone(cancelled=cancel.is_set(), error=None if cancel.is_set() else str(exc))
+        finally:
+            self._busy -= 1
+            self._arm_idle()
         yield done
 
     async def _stream(self, messages: list[dict[str, Any]], tools: bool,

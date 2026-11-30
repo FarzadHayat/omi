@@ -350,3 +350,50 @@ def test_talker_runs_at_low_effort_and_other_sessions_keep_the_default(tmp_path,
     cmd = ClaudeBrain(Config(), use_mcp=False).session.command()
     assert cmd[cmd.index("--effort") + 1] == "low"
     assert "--effort" not in claude_session.ClaudeSession("haiku", "x", use_mcp=False).command()
+
+
+async def test_idle_process_stops_and_comes_back_on_wake_or_turn(fake_claude):
+    cmd, _ = fake_claude
+    brain = ClaudeBrain(Config(unload_after_s=1.0), claude_cmd=cmd, use_mcp=False)
+    await brain.start()
+    try:
+        assert (await collect(brain, "hi"))[-1] == TurnDone()
+        proc = brain.session._proc
+        await asyncio.wait_for(proc.wait(), 5.0)  # stopped once idle, not restarted
+        await asyncio.sleep(0.2)
+        assert not brain.session.alive and brain.session._proc is None
+        brain.wake()  # the user starts talking
+        await asyncio.wait_for(asyncio.shield(brain.session._starting), 5.0)
+        assert brain.session.alive
+        assert (await collect(brain, "hi"))[-1] == TurnDone()
+        await asyncio.wait_for(brain.session._proc.wait(), 5.0)
+        assert (await collect(brain, "hi"))[-1] == TurnDone()  # a turn alone starts it too
+    finally:
+        await brain.close()
+    assert brain.session._proc is None
+
+
+async def test_wake_never_starts_a_closed_session(fake_claude):
+    cmd, _ = fake_claude
+    brain = ClaudeBrain(Config(), claude_cmd=cmd, use_mcp=False)
+    await brain.start()
+    await brain.close()
+    brain.wake()
+    assert brain.session._proc is None and brain.session._starting.done()
+
+
+async def test_reprime_after_idle_stop_waits_for_the_user(fake_claude):
+    cmd, log = fake_claude
+    brain = ClaudeBrain(Config(unload_after_s=1.0), claude_cmd=cmd, use_mcp=False)
+    await brain.start()
+    try:
+        await asyncio.wait_for(brain.session._proc.wait(), 5.0)
+        await asyncio.sleep(0.2)
+        await brain.start("Facts: likes tea")  # a session end re-primes memory
+        assert brain.session._proc is None
+        brain.wake()
+        await asyncio.wait_for(asyncio.shield(brain.session._starting), 5.0)
+        argv = [line["argv"] for line in log_lines(log) if "argv" in line][-1]
+        assert "likes tea" in argv[argv.index("--append-system-prompt") + 1]
+    finally:
+        await brain.close()

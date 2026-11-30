@@ -24,7 +24,7 @@ from tests.fakes import CaptureOut, FakeBrain, FakeSTT, FakeTTS
 
 def test_build_cli_invocations():
     argv, env = cp.build_cli_invocation("opencode", "hi", model="opencode/deepseek-v4.1-flash-free", session_id="ses_1")
-    assert argv[:4] == ["opencode", "run", "--format", "json"]
+    assert argv[:5] == ["opencode", "run", "--standalone", "--format", "json"]  # no lingering service
     assert "--model" in argv and "opencode/deepseek-v4.1-flash-free" in argv
     assert "--session" in argv and "ses_1" in argv and argv[-1] == "hi"
     mcp = json.loads(env["OPENCODE_CONFIG_CONTENT"])

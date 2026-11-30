@@ -69,7 +69,7 @@ def create_talker(cfg: Config, registry: ToolRegistry) -> Brain:
     if choice == "local":
         from omi.brain.local import LocalBrain
 
-        return LocalBrain(cfg.brain.local, registry, cfg.name)
+        return LocalBrain(cfg.brain.local, registry, cfg.name, idle_s=cfg.unload_after_s)
     if choice in CLI_PROVIDERS:
         return CliBrain(choice, cfg)
     raise ValueError(f"unknown talker: {cfg.brain.talker}")

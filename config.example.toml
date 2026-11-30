@@ -2,6 +2,7 @@
 # Every option below shows its default value; omit anything you don't want to change.
 
 name = "Omi"
+unload_after_s = 600  # Free speech models and Claude after 10 idle minutes (0 = keep loaded)
 
 [audio]
 source = ""        # PipeWire mic source name; empty = default microphone

@@ -126,7 +126,9 @@ def build_cli_invocation(
     env: dict[str, str] = {}
 
     if provider == "opencode":
-        argv = [exe, "run", "--format", "json", "--archived"]
+        # --standalone: a private server that exits with the turn. Without it OpenCode
+        # starts its background service, which then stays running (about 330 MB).
+        argv = [exe, "run", "--standalone", "--format", "json", "--archived"]
         if model:
             argv += ["--model", model]
         if session_id:

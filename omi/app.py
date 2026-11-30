@@ -17,7 +17,9 @@ from omi.events import State, TextDelta, TurnContext, TurnDone
 
 log = logging.getLogger(__name__)
 
-MEMORY_SYNC_S = 15.0  # how often memory files changed by others are picked up
+MEMORY_SYNC_S = 15.0
+LOCAL_STT = ("parakeet", "nemotron", "moonshine")  # engines holding a model in memory
+LOCAL_TTS = ("kokoro", "piper")  # how often memory files changed by others are picked up
 
 
 class UnavailableSTT:
@@ -74,6 +76,8 @@ async def build(cfg: Config) -> Daemon:
     if isinstance(tts, BaseException):
         errors["tts"] = str(tts) or type(tts).__name__
         tts = UnavailableTTS(errors["tts"])
+    stt = _lazy_stt(cfg.stt, stt, cfg.unload_after_s)
+    tts = _lazy_tts(cfg.tts, tts, cfg.unload_after_s)
     if isinstance(memory, BaseException):
         errors["memory"] = str(memory) or type(memory).__name__
         memory = memories.NullMemory()
@@ -241,9 +245,10 @@ async def build(cfg: Config) -> Daemon:
         )
 
     async def new_tts(value: str) -> Any:
-        engine = await asyncio.to_thread(ttss.create, replace(cfg.tts, engine=value))
+        c = replace(cfg.tts, engine=value)
+        engine = await asyncio.to_thread(ttss.create, c)
         await asyncio.to_thread(_warm_tts, engine)
-        return engine
+        return _lazy_tts(c, engine, cfg.unload_after_s)
 
     async def new_voice(value: str) -> Any:
         if hasattr(session.tts, "set_voice"):
@@ -251,18 +256,20 @@ async def build(cfg: Config) -> Daemon:
             return session.tts
         engine_name = cfg.tts.engine
         if engine_name == "openai":
-            engine = await asyncio.to_thread(ttss.create, replace(cfg.tts, openai_voice=value))
+            c = replace(cfg.tts, openai_voice=value)
         elif engine_name == "elevenlabs":
-            engine = await asyncio.to_thread(ttss.create, replace(cfg.tts, elevenlabs_voice_id=value))
+            c = replace(cfg.tts, elevenlabs_voice_id=value)
         else:
-            engine = await asyncio.to_thread(ttss.create, replace(cfg.tts, engine="kokoro", kokoro_voice=value))
+            c = replace(cfg.tts, engine="kokoro", kokoro_voice=value)
+        engine = await asyncio.to_thread(ttss.create, c)
         await asyncio.to_thread(_warm_tts, engine)
-        return engine
+        return _lazy_tts(c, engine, cfg.unload_after_s)
 
     async def new_stt(value: str) -> Any:
-        engine = await asyncio.to_thread(stts.create, replace(cfg.stt, engine=value))
+        c = replace(cfg.stt, engine=value)
+        engine = await asyncio.to_thread(stts.create, c)
         await asyncio.to_thread(_warm_stt, engine)
-        return engine
+        return _lazy_stt(c, engine, cfg.unload_after_s)
 
     warmups = {
         # The talker warms up with the memory context turn one will carry, so the
@@ -336,6 +343,30 @@ async def build(cfg: Config) -> Daemon:
     registry.register(look_setup_tool(daemon.look_setup))
     registry.register(camera_tool(daemon))
     return daemon
+
+
+def _lazy_stt(c: Any, engine: Any, idle_s: float) -> Any:
+    """Wrap a loaded local STT so it is dropped after idle_s unused and reloaded on use.
+    Cloud engines hold no model, and a stand-in has nothing to load."""
+    from omi import stt as stts
+
+    if idle_s <= 0 or c.engine not in LOCAL_STT or isinstance(engine, UnavailableSTT):
+        return engine
+    from omi.lazy import LazyStreamingSTT, LazySTT
+    from omi.session import is_streaming
+
+    kind = LazyStreamingSTT if is_streaming(engine) else LazySTT
+    return kind(f"{c.engine} speech recognition", lambda: stts.create(c), idle_s, engine)
+
+
+def _lazy_tts(c: Any, engine: Any, idle_s: float) -> Any:
+    from omi import tts as ttss
+
+    if idle_s <= 0 or c.engine not in LOCAL_TTS or isinstance(engine, UnavailableTTS):
+        return engine
+    from omi.lazy import LazyTTS
+
+    return LazyTTS(f"{c.engine} voice", c, ttss.create, idle_s, engine)
 
 
 def _warm_tts(tts: Any) -> None:

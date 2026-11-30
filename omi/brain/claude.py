@@ -52,6 +52,7 @@ class ClaudeBrain:
         self.session = ClaudeSession(
             cfg.brain.claude.model, self._style, tools="", setting_sources="",
             use_mcp=use_mcp, cwd=str(STATE_DIR), claude_cmd=claude_cmd, effort=TALKER_EFFORT)
+        self.session.idle_s = cfg.unload_after_s
 
     def _prompt(self) -> str:
         return f"{self._style}\n\n{self._memory}" if self._memory else self._style
@@ -59,7 +60,13 @@ class ClaudeBrain:
     async def start(self, memory_context: str = "") -> None:
         self._memory = memory_context
         self.session.system_prompt = self._prompt()
+        if self.session.idled:
+            return  # stopped for being idle: the next turn or wake() starts it with this prompt
         await self.session.start()
+
+    def wake(self) -> None:
+        """Start the CLI again if it was stopped for being idle (see Session.begin_utterance)."""
+        self.session.wake()
 
     async def cancel(self) -> None:
         await self.session.interrupt()

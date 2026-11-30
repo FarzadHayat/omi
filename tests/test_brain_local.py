@@ -550,3 +550,33 @@ async def test_history_cut_is_not_fooled_by_a_repeated_message(setup):
     more = slid[2:] + [{"role": "user", "content": "again"}, {"role": "assistant", "content": "Hi again."}]
     await run(brain, "and again", TurnContext("s", history=more))
     assert server.requests[-1]["messages"][1:-1] == more[-6:]  # last turn's history is still the prefix
+
+
+async def test_idle_llama_server_stops_and_comes_back(tmp_path, fake_llama):
+    binary, model = fake_llama
+    cfg = LocalLlmConfig(model=str(model), port=_free_port())
+    brain = LocalBrain(cfg, make_registry([]), idle_s=1.0)
+    brain._server = LlamaServer(cfg, binary=str(binary), state_dir=tmp_path)
+    await brain.start()
+    try:
+        proc = brain._server._proc
+        await asyncio.wait_for(proc.wait(), 5.0)  # stopped once idle: its model is freed
+        await asyncio.sleep(0.1)
+        assert not brain._server.owned and brain._client is None
+        await brain.start("new memory")  # a session end re-primes: stays stopped
+        assert brain._server._proc is None
+        brain.wake()  # the user starts talking
+        await asyncio.wait_for(asyncio.shield(brain._waking), 10.0)
+        assert brain._server.owned and brain._client is not None
+        await asyncio.wait_for(brain._server._proc.wait(), 5.0)
+        events = await run(brain, "hello")  # a turn alone starts it too
+        assert not events[-1].error and brain._server.owned
+    finally:
+        await brain.close()
+
+
+async def test_a_server_omi_did_not_start_is_never_stopped(setup):
+    server, brain, _ = setup
+    brain.idle_s = 0.01
+    brain._arm_idle()
+    assert brain._idle_timer is None

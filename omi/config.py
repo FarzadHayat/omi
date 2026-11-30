@@ -215,6 +215,9 @@ class WakeConfig:
 @dataclass
 class Config:
     name: str = "Omi"  # what the assistant calls itself
+    # Free local speech models and stop the Claude processes after this many seconds
+    # unused; the next request loads them again (about 2 s). 0 keeps everything loaded.
+    unload_after_s: float = 600.0
     audio: AudioConfig = field(default_factory=AudioConfig)
     wake: WakeConfig = field(default_factory=WakeConfig)
     stt: SttConfig = field(default_factory=SttConfig)
