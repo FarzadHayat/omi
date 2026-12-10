@@ -25,6 +25,7 @@ from typing import Any
 
 from omi import config
 from omi.tools.base import Safety, Tool, ToolResult
+from omi.tools.capture import overlay_hidden
 from omi.tools.hyprland import find_window, hypr_query, send_first_ok
 from omi.tools.system import focused_is_terminal, run
 
@@ -168,7 +169,8 @@ async def capture_screen(scale: float = 0.5) -> ToolResult:
     out_dir = Path(tempfile.gettempdir()) / "omi-vision"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "screen.jpg"
-    rc, _, err = await run(build_capture_screen(path, scale=scale), timeout=5.0)
+    async with overlay_hidden():
+        rc, _, err = await run(build_capture_screen(path, scale=scale), timeout=5.0)
     if rc != 0:
         return ToolResult(False, f"Screen capture failed: {err.strip() or rc}")
     try:

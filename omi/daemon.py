@@ -47,6 +47,7 @@ from omi.stt import available_stt_engines
 from omi.stt.base import SAMPLE_RATE
 from omi.tts import available_tts_engines
 from omi.tts.cloud import OPENAI_VOICES
+from omi.tools import capture
 from omi.tools.base import ToolResult
 
 log = logging.getLogger(__name__)
@@ -232,6 +233,8 @@ class Daemon:
         self.errors: dict[str, str] = dict(errors or {})
         self.ready = asyncio.Event()
         self._subs: set[Conn] = set()
+        # Hides the on-screen companion while Omi captures the screen.
+        self.overlay = capture.OverlayVeil(self.broadcast, lambda: bool(self._subs))
         self._server: asyncio.Server | None = None
         self._listening = False
         self._pump: asyncio.Task[int] | None = None
@@ -280,6 +283,7 @@ class Daemon:
                 await self.wake.listen_early()
             except Exception as exc:
                 log.warning("could not open the mic early: %s", exc)
+        capture.attach(self.overlay)
         await self.session.start()
         self._warm_task = asyncio.create_task(self._warm())
         if self.track_cursor:
@@ -418,6 +422,8 @@ class Daemon:
             self._server.close()
         self._stopping.set()
         await self._stop_voice_call()
+        self.overlay.close()
+        capture.attach(None)
         for c in list(self._subs):
             c.abort()
         self._subs.clear()
@@ -704,6 +710,17 @@ class Daemon:
                 ev["duration"] = max(1, min(int(req.get("duration", 8)), 30))
             await self.broadcast(ev)
             return {"ok": True}
+        if cmd == "overlay":
+            action = req.get("action")
+            if action == "hide":
+                return {"ok": True, "token": await self.overlay.hide()}
+            if action == "show":
+                await self.overlay.show(str(req.get("token") or ""))
+                return {"ok": True}
+            if action == "recording":
+                await self.overlay.hide_while_recording()
+                return {"ok": True}
+            raise RequestError("overlay action must be hide, show or recording")
         if cmd == "status":
             return self.status()
         if cmd == "set":
@@ -952,6 +969,7 @@ class Daemon:
             "stt_engines": available_stt_engines(self.cfg.stt),
             "tts_engines": available_tts_engines(self.cfg.tts),
             "voice_call": self._voice_call_status(),
+            "overlay_hidden": self.overlay.hidden,
             "voices": self._voice_list(),
             "wake": {
                 "enabled": bool(self.cfg.wake.enabled and self.wake is not None and self.wake.active),

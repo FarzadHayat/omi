@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from omi.tools.base import Tool, ToolResult
+from omi.tools.capture import overlay_hidden
 
 
 async def run(argv: list[str], timeout: float = 3.0, stdin: bytes | None = None) -> tuple[int, str, str]:
@@ -175,7 +176,8 @@ def build_screenshot(now: dt.datetime | None = None) -> tuple[list[str], Path]:
 async def screenshot() -> ToolResult:
     argv, path = build_screenshot()
     path.parent.mkdir(parents=True, exist_ok=True)
-    result = await run_ok(argv, "Screenshot saved.", timeout=5.0)
+    async with overlay_hidden():
+        result = await run_ok(argv, "Screenshot saved.", timeout=5.0)
     if result.ok:
         result.data = {"path": str(path)}
     return result

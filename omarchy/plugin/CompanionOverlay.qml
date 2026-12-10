@@ -84,7 +84,8 @@ Item {
 
   OverlayWindow {
     id: overlay
-    shown: root.shown
+    // Off the screen at once while Omi takes a screenshot or recording, so it is not in it.
+    shown: root.shown && !(root.service && root.service.overlayHidden)
     shownLayer: WlrLayer.Overlay
     shownKeyboardFocus: WlrKeyboardFocus.None
     // Visual-only unless a Yes/No confirmation or tuning is on (then only the bubble catches clicks).

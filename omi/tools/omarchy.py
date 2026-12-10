@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from omi.tools.base import Safety, Tool, ToolResult
+from omi.tools.capture import hide_while_recording, overlay_hidden
 from omi.tools.system import run
 
 BIN = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy")) / "bin"
@@ -200,12 +201,33 @@ def confirm_question(command: str, args: list[str] | None = None) -> str:
     return f"Run omarchy {words}?"
 
 
+def capture_kind(command: str, args: list[str] | None = None) -> str | None:
+    """'still' for a command that captures the screen once, 'recording' for one that
+    starts a screen recording, else None."""
+    cmd = resolve_command(command)
+    name = cmd.name if cmd else ""
+    if name == "capture-screenrecording":
+        args = args or []
+        return None if "--stop-recording" in args or "--status" in args else "recording"
+    if name in ("capture-screenshot", "capture-text", "capture-qr"):
+        return "still"
+    return None
+
+
 def make_tool() -> Tool:
     """The omarchy tool. Its safety is per command (call_safety), so the registry asks
     the user before a destructive one, and refuses arguments that may never run."""
 
     async def omarchy(command: str, args: list[str] | None = None) -> ToolResult:
-        rc, out, err = await run(build_omarchy(command, args), timeout=10.0)
+        kind = capture_kind(command, args)
+        if kind is None:
+            rc, out, err = await run(build_omarchy(command, args), timeout=10.0)
+        else:
+            # Omi's own avatar and speech bubble stay out of what it captures.
+            async with overlay_hidden():
+                rc, out, err = await run(build_omarchy(command, args), timeout=10.0)
+                if rc == 0 and kind == "recording":
+                    await hide_while_recording()
         text = (out or err).strip()
         if rc != 0:
             return ToolResult(False, f"That failed: {text.splitlines()[-1] if text else rc}")

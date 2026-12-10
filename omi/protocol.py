@@ -31,6 +31,12 @@ Client sends one request object per line:
                                          "confirm": {"id", "question", "detail"} or null,
                                          and "errors": {component: message}
     {"cmd": "set", "key": "brain.talker", "value": "claude"}  change a setting live
+    {"cmd": "overlay", "action": "hide"} hide the on-screen companion while Omi captures the
+                                         screen; replies {"ok": true, "token": "..."} once it
+                                         is off the screen. Shown again by
+    {"cmd": "overlay", "action": "show", "token": "..."}  or after 60 s
+    {"cmd": "overlay", "action": "recording"}  keep it hidden until the screen recording
+                                         that just started stops
     {"cmd": "subscribe"}                 keep the connection open and receive all events
 
 Any request may carry "quiet": true to skip audio playback for that turn (tests).
@@ -48,6 +54,7 @@ Events (each has "event"):
     {"event": "tool", "phase": "start|end", "name": "...", "args": {...}, "ok": true, "text": "..."}
     {"event": "confirm_request", "question": "...", "id": "...", "detail": "..."}
     {"event": "progress", "text": "..."}          background worker narration
+    {"event": "overlay", "hidden": true}           hide (or show again) the on-screen companion
     {"event": "timing", ...}                      per-turn latency trace, ms from end of speech:
         stt_ms, route_ms, first_text_ms, first_audio_ms (first audio handed to the
         output device), action_ms, brain_done_ms (reply fully generated), total_ms
@@ -85,5 +92,5 @@ WEB_COMMANDS = ("ptt_start", "ptt_stop", "say", "stop", "confirm", "played")
 WEB_AUDIO_HEADER = "<II"  # struct format: sample rate, seq
 
 COMMANDS = ("say", "wav", "ptt_start", "ptt_stop", "stop", "call_start", "call_stop", "call_check", "call_setup", "confirm", "ask_confirm", "tool", "mascot",
-            "status", "set", "subscribe")
-EVENTS = ("state", "voice_call", "transcript", "speech", "tool", "confirm_request", "progress", "mascot", "cursor", "wake", "settings", "timing")
+            "overlay", "status", "set", "subscribe")
+EVENTS = ("state", "voice_call", "transcript", "speech", "tool", "confirm_request", "progress", "mascot", "overlay", "cursor", "wake", "settings", "timing")
