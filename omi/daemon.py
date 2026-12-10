@@ -757,6 +757,8 @@ class Daemon:
         key_env = self.cfg.elevenlabs.api_key_env
         if self.call_mic is None:
             raise RequestError("No desktop microphone is configured for ElevenLabs calls.")
+        if not quiet:
+            self._check_live_speed(self.cfg.tts.speed)
         if (not self.ready.is_set() or self._stopping.is_set() or self.look_setup.running
                 or (initial_audio is None and not self.quiet())):
             raise RequestError("Omi is busy. Start the ElevenLabs call when it is ready.")
@@ -836,6 +838,7 @@ class Daemon:
             call = asyncio.create_task(run_call(
                 agent_id, key_env, mic, out, connected=connected, transcript=caption,
                 tool=run_tool, context=context, initial_audio=initial_audio,
+                playback_speed=lambda: 1.0 if quiet else self.cfg.tts.speed,
             ))
             stop = asyncio.create_task(self._call_stop.wait())
             try:
@@ -1089,6 +1092,16 @@ class Daemon:
         return getattr(pcfg, "model", "") if pcfg is not None else ""
 
     @staticmethod
+    def _check_live_speed(speed: float) -> None:
+        if speed != 1.0:
+            from omi.audio.tempo import load_sonic
+
+            try:
+                load_sonic()
+            except RuntimeError as exc:
+                raise RequestError(str(exc)) from None
+
+    @staticmethod
     def _parse_bool(value: Any, key: str) -> bool:
         raw = str(value).strip().lower() if isinstance(value, (str, bool)) else ""
         if raw in ("true", "on", "1", "yes"):
@@ -1102,6 +1115,7 @@ class Daemon:
             want = self._parse_bool(value, key)
             if want:
                 self._voice_call_agent()
+                self._check_live_speed(self.cfg.tts.speed)
             self._persist("elevenlabs", "live_calls", want, save)
             self.cfg.elevenlabs.live_calls = want
             return {"ok": True, "key": key, "value": want}
@@ -1123,6 +1137,8 @@ class Daemon:
                 raise RequestError("tts.speed expects a number between 0.5 and 2.0") from exc
             if not 0.5 <= speed <= 2.0:
                 raise RequestError("tts.speed must be between 0.5 and 2.0")
+            if self.live_elevenlabs or self.in_voice_call:
+                self._check_live_speed(speed)
             if hasattr(self.session.tts, "set_speed"):
                 self.session.tts.set_speed(speed)
             self.cfg.tts.speed = speed

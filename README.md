@@ -116,6 +116,8 @@ Talk naturally and interrupt by speaking. Say “hang up”, use **Stop** in the
 
 The hosted agent streams its own voice and can call Omi’s desktop tools, memory, and background worker. Approve sensitive actions in Omi’s panel or with `omi yes`. Omi saves call transcripts through its usual local memory. The microphone streams to ElevenLabs while the call is open and the agent’s retention settings apply. Only My Voice and Look to Talk control entry into the call.
 
+Use **Settings → Speech speed** to change playback pace during a live call. This preserves the voice’s pitch and requires `libsonic` for speeds other than 1x.
+
 ## Uninstall
 
 Remove the systemd user service, Omarchy bar plugin, and keybinding block in one command:

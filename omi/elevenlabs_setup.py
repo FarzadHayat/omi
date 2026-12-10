@@ -10,7 +10,7 @@ import httpx
 from omi.elevenlabs import CLIENT_TOOL, CONNECT_TIMEOUT, HOST, CallError, cli_json
 
 TOOL_DESCRIPTION = "Run a local Omi action using the action list provided by the desktop client."
-CLIENT_EVENTS = ("audio", "interruption", "user_transcript", "agent_response", "client_tool_call")
+CLIENT_EVENTS = ("audio", "interruption", "user_transcript", "agent_response", "agent_response_complete", "client_tool_call")
 
 
 async def prepare_live_agent(agent_id: str, key_env: str) -> None:

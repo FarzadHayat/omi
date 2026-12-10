@@ -20,6 +20,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosedOK, WebSocketException
 
 from omi.audio.base import AudioIn, AudioOut
+from omi.audio.tempo import CALL_TAIL_IDLE_S, SpeechTempo
 from omi.stt.base import SAMPLE_RATE
 from omi.tools.base import ToolResult
 
@@ -116,6 +117,7 @@ async def run_call(
     tool: CallTool | None = None,
     context: str = "",
     initial_audio: np.ndarray | None = None,
+    playback_speed: Callable[[], float] = lambda: 1.0,
 ) -> None:
     url = await _signed_url(agent_id, key_env)
     try:
@@ -125,7 +127,7 @@ async def run_call(
                 rate = await _audio_format(ws)
             if context:
                 await _send(ws, "contextual_update", text=context)
-            await _stream(ws, mic, out, rate, connected, transcript, tool, initial_audio)
+            await _stream(ws, mic, out, rate, connected, transcript, tool, initial_audio, playback_speed)
     except (OSError, TimeoutError, WebSocketException):
         raise CallError("The call to ElevenLabs disconnected or could not connect.") from None
     except (KeyError, TypeError, ValueError):
@@ -163,6 +165,7 @@ async def _audio_format(ws: ClientConnection) -> int:
 async def _stream(
     ws: ClientConnection, mic: AudioIn, out: AudioOut, rate: int, connected: Connected, transcript: Transcript,
     tool: CallTool | None, initial_audio: np.ndarray | None,
+    playback_speed: Callable[[], float],
 ) -> None:
     try:
         try:
@@ -181,7 +184,7 @@ async def _stream(
 
         await connected(send_text)
         capture = asyncio.create_task(_send_audio(ws, mic, initial_audio))
-        receive = asyncio.create_task(_receive_audio(ws, out, rate, transcript, tools))
+        receive = asyncio.create_task(_receive_audio(ws, out, rate, transcript, tools, playback_speed))
         try:
             done, _ = await asyncio.wait((capture, receive), return_when=asyncio.FIRST_COMPLETED)
             if capture in done:
@@ -270,25 +273,43 @@ class _CallTools:
 
 async def _receive_audio(
     ws: ClientConnection, out: AudioOut, rate: int, transcript: Transcript, tools: _CallTools,
+    playback_speed: Callable[[], float],
 ) -> None:
+    tempo = SpeechTempo(rate)
     try:
-        await _play_response(ws, out, rate, transcript, tools)
+        await _play_response(ws, out, rate, transcript, tools, tempo, playback_speed)
     finally:
+        tempo.discard()
         await tools.close()
 
 
 async def _play_response(
     ws: ClientConnection, out: AudioOut, rate: int, transcript: Transcript, tools: _CallTools,
+    tempo: SpeechTempo, playback_speed: Callable[[], float],
 ) -> None:
     playing = False
     interrupted_through = -1
     last_audio_id = -1
+    flush_at: float | None = None
+    loop = asyncio.get_running_loop()
+
+    async def flush_tempo() -> None:
+        nonlocal flush_at
+        flush_at = None
+        if tempo.active:
+            await out.write(tempo.flush())
+
     while True:
         try:
-            event = await _event(ws)
+            async with asyncio.timeout_at(flush_at):
+                event = await _event(ws)
+        except TimeoutError:
+            await flush_tempo()
+            continue
         except ConnectionClosedOK:
             if playing:
                 try:
+                    await flush_tempo()
                     await out.drain()
                 except (RuntimeError, OSError):
                     raise CallError("Omi could not play the ElevenLabs reply.") from None
@@ -309,13 +330,20 @@ async def _play_response(
                     except (RuntimeError, OSError):
                         raise CallError("Omi could not open the speakers for the ElevenLabs call.") from None
                     playing = True
-                await out.write(pcm.astype(np.float32) / 32768.0)
+                samples = tempo.feed(pcm.astype(np.float32) / 32768.0, playback_speed())
+                if samples.size:
+                    await out.write(samples)
+                flush_at = loop.time() + CALL_TAIL_IDLE_S if tempo.active else None
+        elif kind == "agent_response_complete":
+            await flush_tempo()
         elif kind == "interruption":
             interruption_id = event.get("interruption_event", {}).get("event_id")
             if isinstance(interruption_id, int):
                 interrupted_through = max(interrupted_through, last_audio_id, interruption_id)
             else:
                 interrupted_through = max(interrupted_through, last_audio_id)
+            tempo.discard()
+            flush_at = None
             await out.stop()
             playing = False
         elif kind == "user_transcript":

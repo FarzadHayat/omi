@@ -11,6 +11,7 @@ import pytest
 from websockets.asyncio.server import serve
 
 from omi import elevenlabs
+from omi.audio.tempo import load_sonic
 from omi.tools.base import ToolResult
 from tests.fakes import CaptureOut
 
@@ -143,6 +144,63 @@ async def test_live_call_keeps_streaming_while_a_tool_waits(monkeypatch):
                                       initial_audio=np.full(12, 0.25, dtype=np.float32))
     assert invoked == [("recall", {"query": "coffee"})]
     assert mic.stopped
+
+
+async def test_live_call_changes_tempo_without_changing_pitch(monkeypatch):
+    try:
+        load_sonic()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    rate = 16000
+    signal = (np.sin(2 * np.pi * 200 * np.arange(rate) / rate) * 8192).astype("<i2")
+    captured: list[np.ndarray] = []
+    faster = asyncio.Event()
+    speed = 1.0
+
+    class Output(CaptureOut):
+        async def write(self, pcm):
+            captured.append(pcm.copy())
+            if len(captured) == 10:
+                faster.set()
+
+    async def agent(ws):
+        nonlocal speed
+        await ws.recv()
+        await ws.send(json.dumps({
+            "type": "conversation_initiation_metadata",
+            "conversation_initiation_metadata_event": {
+                "user_input_audio_format": "pcm_16000", "agent_output_audio_format": "pcm_16000",
+            },
+        }))
+        for n in range(2):
+            if n:
+                await faster.wait()
+                speed = 1.3
+            for index in range(0, rate, 1600):
+                data = base64.b64encode(signal[index:index+1600]).decode("ascii")
+                await ws.send(json.dumps({
+                    "type": "audio",
+                    "audio_event": {"event_id": n, "audio_base_64": data},
+                }))
+            await ws.send(json.dumps({"type": "agent_response_complete"}))
+
+    async def noop(*args):
+        pass
+
+    async with serve(agent, "127.0.0.1", 0) as server:
+        async def local_url(*args):
+            return f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+
+        monkeypatch.setattr(elevenlabs, "_signed_url", local_url)
+        async with asyncio.timeout(3):
+            await elevenlabs.run_call("agent_fixture", "TEST_KEY", Mic(), Output(), connected=noop,
+                                      transcript=noop, playback_speed=lambda: speed)
+
+    np.testing.assert_array_equal(np.concatenate(captured[:10]), signal.astype(np.float32) / 32768)
+    shorter = np.concatenate(captured[10:])
+    assert len(shorter) == pytest.approx(rate / 1.3, rel=0.025)
+    peak_hz = np.fft.rfftfreq(shorter.size, 1 / rate)[np.argmax(np.abs(np.fft.rfft(shorter)))]
+    assert peak_hz == pytest.approx(200, abs=2)
 
 
 @pytest.mark.parametrize("url, valid", [

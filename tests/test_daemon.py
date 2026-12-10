@@ -145,7 +145,7 @@ async def test_elevenlabs_call_returns_the_mic_to_omi(daemon, monkeypatch, tmp_p
         async def start(self):
             self.active = True
 
-    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio):
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio, playback_speed):
         assert agent_id == "agent_fixture" and key_env == "ELEVENLABS_API_KEY"
         assert not d.wake.active
         await connected(None)
@@ -222,7 +222,7 @@ async def test_live_utterance_uses_omi_confirmation_and_history(daemon, monkeypa
     d.cfg.brain.talker = "elevenlabs"
     approved = asyncio.Event()
 
-    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio):
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio, playback_speed):
         assert len(initial_audio) == 512
         assert "close_window" in context and "omi_desktop" in context
         await connected(None)
