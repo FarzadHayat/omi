@@ -11,6 +11,10 @@ Client sends one request object per line:
     {"cmd": "ptt_start"}                 start listening (push-to-talk pressed)
     {"cmd": "ptt_stop"}                  stop listening and run the turn
     {"cmd": "stop"}                      stop speaking and cancel whatever is running
+    {"cmd": "call_start"}                start the configured ElevenLabs desktop voice call
+    {"cmd": "call_stop"}                 end the ElevenLabs voice call
+    {"cmd": "call_check"}                check ElevenLabs agent access without starting a call
+    {"cmd": "call_setup"}                connect Omi tools to the private ElevenLabs agent
     {"cmd": "confirm", "answer": true, "id": "..."}  answer the pending confirm_request
                                          with that id. Only from a same-user process the
                                          daemon did not start (CLI, bar); Claude and its
@@ -39,6 +43,7 @@ connection, and the final line is {"ok": true, "done": true, "reply": "...", "ti
 Events (each has "event"):
 
     {"event": "state", "state": "idle|listening|thinking|speaking|acting|confirming"}
+    {"event": "voice_call", "phase": "idle|connecting|active|ending", "configured": true, "error": ""}
     {"event": "transcript", "role": "user|assistant", "text": "...", "final": true}
     {"event": "tool", "phase": "start|end", "name": "...", "args": {...}, "ok": true, "text": "..."}
     {"event": "confirm_request", "question": "...", "id": "...", "detail": "..."}
@@ -79,6 +84,6 @@ A phone's turns play their reply on that phone only.
 WEB_COMMANDS = ("ptt_start", "ptt_stop", "say", "stop", "confirm", "played")
 WEB_AUDIO_HEADER = "<II"  # struct format: sample rate, seq
 
-COMMANDS = ("say", "wav", "ptt_start", "ptt_stop", "stop", "confirm", "ask_confirm", "tool", "mascot",
+COMMANDS = ("say", "wav", "ptt_start", "ptt_stop", "stop", "call_start", "call_stop", "call_check", "call_setup", "confirm", "ask_confirm", "tool", "mascot",
             "status", "set", "subscribe")
-EVENTS = ("state", "transcript", "speech", "tool", "confirm_request", "progress", "mascot", "cursor", "wake", "settings", "timing")
+EVENTS = ("state", "voice_call", "transcript", "speech", "tool", "confirm_request", "progress", "mascot", "cursor", "wake", "settings", "timing")

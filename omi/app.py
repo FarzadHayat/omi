@@ -177,7 +177,7 @@ async def build(cfg: Config) -> Daemon:
         talker = getattr(session.brain, "name", cfg.brain.talker)
         if value:
             c = brains.with_model(cfg, talker, value)
-        elif talker in ("claude", "local") or not hasattr(cfg.brain, talker):
+        elif talker in ("claude", "local", "elevenlabs") or not hasattr(cfg.brain, talker):
             raise ValueError("pick a model")
         else:  # back to the CLI's own default model
             c = replace(cfg, brain=replace(cfg.brain, **{talker: replace(getattr(cfg.brain, talker), model="")}))
@@ -297,6 +297,7 @@ async def build(cfg: Config) -> Daemon:
         session,
         cfg,
         audio_in=PipeWireIn(source),
+        call_mic=lambda: PipeWireIn(source, keep_chunks=False),
         factories={
             "brain.talker": new_talker,
             "brain.model": new_model,
@@ -327,6 +328,9 @@ async def build(cfg: Config) -> Daemon:
     from omi.audio.wake import WakeListener
     from omi.voice_id import VoiceGate
 
+    async def live_turn(chunks: list[np.ndarray]) -> bool:
+        return daemon.live_elevenlabs and bool(chunks) and await daemon.start_live_utterance(np.concatenate(chunks))
+
     daemon.wake = WakeListener(
         session,
         cfg.wake,
@@ -337,6 +341,7 @@ async def build(cfg: Config) -> Daemon:
         broadcast=daemon.broadcast,
         play_sfx=sfx.play,
         voice_gate=VoiceGate(lambda: cfg.wake.only_my_voice),
+        live_turn=live_turn,
     )
     from omi.look_setup import camera_tool, look_setup_tool
 

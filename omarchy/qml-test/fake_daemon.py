@@ -65,6 +65,14 @@ async def main(sock_path: str, log_path: str) -> None:
                     send(writer, {"ok": True})
                     for w in subs:
                         send(w, {"event": "state", "state": "idle"})
+                elif cmd == "set" and req.get("key") == "wake.look_to_talk":
+                    send(writer, {"ok": True})
+                    for w in subs:
+                        send(w, {"event": "settings", "wake": {"look_to_talk": req.get("value") == "on"}})
+                elif cmd == "stop":
+                    send(writer, {"ok": True})
+                    for w in subs:
+                        send(w, {"event": "voice_call", "phase": "idle", "configured": True})
                 elif cmd == "say":
                     send(writer, {"ok": False, "error": "a question is waiting for the user's answer"})
                 else:

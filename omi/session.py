@@ -329,6 +329,7 @@ class Session:
         self._last_progress = -1e9
         self._last_activity = monotonic()
         self._bg: set[asyncio.Task[Any]] = set()
+        self._memory_write: asyncio.Future[Any] | None = None
         self._loops: list[asyncio.Task[None]] = []
 
     def _sfx(self, name: str, quiet: bool = False) -> None:
@@ -725,10 +726,25 @@ class Session:
         msgs = [{"role": "user", "content": user_text}]
         if reply:
             msgs.append({"role": "assistant", "content": reply})
+        self._record_messages(msgs)
+
+    def record_call_message(self, role: str, text: str) -> None:
+        self._record_messages([{"role": role, "content": text}])
+        self._last_activity = monotonic()
+
+    def _record_messages(self, msgs: list[dict[str, str]]) -> None:
         self.history = (self.history + msgs)[-HISTORY_LIMIT:]
         self.transcript.extend(msgs)
         if self.memory is not None:
-            self._spawn(asyncio.to_thread(self._log_memory, self.session_id, msgs))
+            previous = self._memory_write
+            sid = self.session_id
+
+            async def write() -> None:
+                if previous is not None:
+                    await previous
+                await asyncio.to_thread(self._log_memory, sid, msgs)
+
+            self._memory_write = self._spawn(write())
 
     def _log_memory(self, session_id: str, msgs: list[dict[str, str]]) -> None:
         assert self.memory is not None
@@ -748,7 +764,7 @@ class Session:
 
     # --- confirmation ------------------------------------------------------------
 
-    async def confirm(self, question: str, detail: str = "") -> bool:
+    async def confirm(self, question: str, detail: str = "", *, speak: bool = True) -> bool:
         """The registry's ConfirmFn: ask aloud, wait for a yes or no. Timeout is no.
         `detail` (a full command, say) is shown on screen, not spoken."""
         if self._question is not None and not self._question.future.done():
@@ -757,14 +773,15 @@ class Session:
         q = self._question = _Question(uuid.uuid4().hex[:12], question, detail, monotonic(), fut)
         turn = self._turn
         before = self.state
-        await self._set_state(State.CONFIRMING, turn)
-        event = {"event": "confirm_request", "question": question, "id": q.id}
-        if detail:
-            event["detail"] = detail
-        await self._emit_turn(turn, event)
-        self._sfx("confirm")
-        self._ask_aloud(question)
         try:
+            await self._set_state(State.CONFIRMING, turn)
+            event = {"event": "confirm_request", "question": question, "id": q.id}
+            if detail:
+                event["detail"] = detail
+            await self._emit_turn(turn, event)
+            if speak:
+                self._sfx("confirm")
+                self._ask_aloud(question)
             return await asyncio.wait_for(asyncio.shield(fut), self.confirm_timeout)
         except TimeoutError:
             return False
@@ -773,7 +790,7 @@ class Session:
                 self._question = None
             if self.state is State.CONFIRMING:
                 back = before if before is not State.CONFIRMING else State.IDLE
-                if self._turn is None:
+                if self._turn is None and speak:
                     back = State.IDLE
                 await self._set_state(back, self._turn)
 
@@ -951,7 +968,14 @@ class Session:
         self.transcript = []
         if self.on_session_end is not None and lines:
             text = "\n".join(f"{m['role']}: {m['content']}" for m in lines)
-            return self._spawn(_quietly(self.on_session_end(sid, text)))
+            previous = self._memory_write
+
+            async def finish() -> None:
+                if previous is not None:
+                    await previous
+                await _quietly(self.on_session_end(sid, text))
+
+            return self._spawn(finish())
         return None
 
     # --- events ------------------------------------------------------------------

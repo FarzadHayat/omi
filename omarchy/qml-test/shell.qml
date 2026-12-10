@@ -115,9 +115,23 @@ ShellRoot {
         shell.check("answered", h.confirm === null)
         shell.step = 2
       } else if (shell.step === 2 && h.phase === "idle") {
-        shell.check("rows without question", JSON.stringify(widget.rows) === JSON.stringify(["input", "wake", "settings"]) && !widget.busy, widget.rows)
+        shell.check("rows without question", JSON.stringify(widget.rows) === JSON.stringify(["input", "wake", "look", "settings"]) && !widget.busy, widget.rows)
         widget.setRowCursor("input")
         widget.moveCursor(2)
+        var lookButton = shell.find(widget, "lookButton")
+        var wakeButton = shell.find(widget, "wakeButton")
+        shell.check("look to talk beside wake has keyboard focus", lookButton.visible && lookButton.text === "Look to talk: On"
+          && lookButton.y === wakeButton.y && lookButton.x > wakeButton.x && widget.currentRow === "look")
+        widget.activate(widget.currentRow)
+        shell.step = 7
+      } else if (shell.step === 7 && !h.lookToTalk) {
+        var lookButton = shell.find(widget, "lookButton")
+        shell.check("look to talk shows off after keyboard activation", lookButton.text === "Look to talk: Off")
+        lookButton.clicked()
+        shell.step = 8
+      } else if (shell.step === 8 && h.lookToTalk) {
+        shell.check("look to talk shows on after click", shell.find(widget, "lookButton").text === "Look to talk: On")
+        widget.moveCursor(1)
         shell.check("cursor reaches settings", widget.currentRow === "settings", widget.currentRow)
         h.receive(JSON.stringify({ event: "tune", active: true, title: "Step 2 of 3 · Talk to Omi",
           text: "Read this out loud:\n\"Hey Omi, check my day.\"", note: "", seconds: 10, total: 10 }))
@@ -131,6 +145,20 @@ ShellRoot {
           && typeof h.cancelLookTune === "function", cancel ? cancel.visible : null)
         h.receive(JSON.stringify({ event: "tune", active: false }))
         shell.check("tuning card stays up to finish reading", widget.companion.shown === true && card.visible && card.width >= 600, [widget.companion.shown, card.visible])
+        h.receive(JSON.stringify({ event: "voice_call", phase: "idle", configured: true }))
+        shell.check("configured agent adds no button to the main panel", shell.find(widget, "voiceCallButton") === null
+          && JSON.stringify(widget.rows) === JSON.stringify(["input", "wake", "look", "settings"]))
+        h.receive(JSON.stringify({ event: "voice_call", phase: "active", configured: true }))
+        h.receive(JSON.stringify({ event: "transcript", role: "assistant", text: "Hello from ElevenLabs.", source: "elevenlabs" }))
+        shell.step = 5
+      } else if (shell.step === 5 && h.callPhase === "active" && h.lines.length === 3) {
+        var endButton = shell.find(widget, "stopButton")
+        shell.check("call can end from the focused row", endButton && endButton.visible && widget.currentRow === "stop")
+        shell.check("call caption identifies ElevenLabs", h.lines[2].source === "elevenlabs" && widget.stateLabel === "ElevenLabs call active")
+        widget.activate(widget.currentRow)
+        shell.step = 6
+      } else if (shell.step === 6 && h.callPhase === "idle") {
+        shell.check("regular typing restored", shell.find(widget, "requestField").activeFocus)
         shell.check("say", h.say("  open the browser  "))
         h.stop()
         shell.step = 3

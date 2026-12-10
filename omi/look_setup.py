@@ -45,6 +45,8 @@ class GuidedSetup:
         return self.task is not None and not self.task.done()
 
     def start(self) -> str:
+        if self.daemon.in_voice_call:
+            return "End the ElevenLabs call before tuning look to talk."
         if self.running:
             return "The look to talk setup is already running."
         self.task = asyncio.create_task(self._guard(), name="omi-look-setup")

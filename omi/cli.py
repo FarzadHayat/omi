@@ -90,6 +90,8 @@ def _print_status(msg: dict[str, Any]) -> None:
     voice = f" ({engines['voice']})" if engines.get("voice") else ""
     tmodel = f" ({msg['talker_model']})" if msg.get("talker_model") else ""
     print(f"state: {msg.get('state')}{'' if msg.get('ready', True) else ' (warming up)'}")
+    if msg.get("voice_call", {}).get("configured"):
+        _print_voice_call(msg["voice_call"])
     print(f"talker: {msg.get('talker')}{tmodel}  worker: {msg.get('worker')}")
     print(f"stt: {engines.get('stt')}  tts: {engines.get('tts')}{voice}")
     wake = msg.get("wake") or {}
@@ -119,6 +121,8 @@ def _build_request(args: argparse.Namespace) -> dict[str, Any]:
             req["out"] = str(Path(args.out).resolve())
     elif c == "ptt":
         req = {"cmd": f"ptt_{args.action}"}
+    elif c == "call":
+        req = {"cmd": "status" if args.action == "status" else f"call_{args.action}"}
     elif c in ("yes", "no"):
         req = {"cmd": "confirm", "answer": c == "yes"}
     elif c == "set":
@@ -164,6 +168,8 @@ def _parser() -> argparse.ArgumentParser:
     wav.add_argument("--out", help="write the reply audio to this wav instead of playing it")
     ptt = sub.add_parser("ptt", help="push-to-talk")
     ptt.add_argument("action", choices=["start", "stop"])
+    call = sub.add_parser("call", help="start or end a desktop voice call with ElevenLabs")
+    call.add_argument("action", choices=["start", "stop", "status", "check", "setup"])
     sub.add_parser("stop", help="stop speaking and cancel the running turn")
     sub.add_parser("status", help="show daemon state")
     sub.add_parser("yes", help="approve the pending confirmation")
@@ -209,6 +215,17 @@ def _run_daemon() -> int:
 
     asyncio.run(main())
     return 0
+
+
+def _print_voice_call(call: dict[str, Any]) -> None:
+    if call.get("error"):
+        print(call["error"])
+    elif not call.get("configured"):
+        print("Set elevenlabs.agent_id to your ElevenLabs voice agent ID first.")
+    else:
+        phase = call.get("phase")
+        print({"connecting": "Connecting to ElevenLabs…", "active": "ElevenLabs call active.",
+               "ending": "Ending the ElevenLabs call…"}.get(phase, "No ElevenLabs call active."))
 
 
 def _print_providers(sock_path: Path, *, as_json: bool = False) -> int:
@@ -520,6 +537,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(msg), flush=True)
             elif args.command == "status" and msg.get("ok"):
                 _print_status(msg)
+            elif args.command == "call" and msg.get("ok"):
+                if args.action == "check":
+                    print("Omi verified access to your ElevenLabs agent.")
+                elif args.action == "setup":
+                    print(msg["text"])
+                else:
+                    _print_voice_call(msg.get("voice_call", {}))
             else:
                 _print_human(msg)
             if "event" not in msg and msg.get("ok") is False:

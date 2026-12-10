@@ -20,7 +20,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from omi.config import MODELS_DIR, Config
+from omi.config import ELEVENLABS_REALTIME_MODELS, MODELS_DIR, Config
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ PROVIDERS: dict[str, tuple[str, str]] = {
     "codex": ("Codex", "cloud"),
     "agy": ("Antigravity", "cloud"),
     "gemini": ("Gemini", "cloud"),
+    "elevenlabs": ("ElevenLabs", "cloud"),
     "local": ("On this computer", "local"),
 }
 CLAUDE_MODELS = [
@@ -175,6 +176,8 @@ def model_options(cfg: Config, provider: str) -> list[dict[str, str]]:
         current = cfg.brain.claude.model
     elif provider == "local":
         return local_options(cfg)[0]
+    elif provider == "elevenlabs":
+        return [{"value": model, "label": label} for model, label in ELEVENLABS_REALTIME_MODELS.items()]
     else:
         pcfg = getattr(cfg.brain, provider, None)
         current = getattr(pcfg, "model", "") if pcfg is not None else ""
@@ -202,10 +205,10 @@ def worker_model_options(cfg: Config, provider: str) -> list[dict[str, str]]:
 
 def worker_catalog(cfg: Config, installed: set[str]) -> dict[str, Any]:
     """The background worker's choices: installed cloud providers, or off."""
-    from omi.brain.cli_providers import resolve_provider
+    from omi.brain.cli_providers import CLI_PROVIDERS, resolve_provider
 
-    providers = [{"value": name, "label": label} for name, (label, kind) in PROVIDERS.items()
-                 if name in installed and kind == "cloud"]
+    providers = [{"value": name, "label": label} for name, (label, _) in PROVIDERS.items()
+                 if name in installed and name in ("claude", *CLI_PROVIDERS)]
     providers.append({"value": "off", "label": "Off"})
     worker = resolve_provider(cfg.brain.worker, role="worker")
     models = {p["value"]: worker_model_options(cfg, p["value"]) for p in providers if p["value"] != "off"}

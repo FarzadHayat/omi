@@ -62,7 +62,7 @@ class AudioConfig:
 
 @dataclass
 class SttConfig:
-    # parakeet | nemotron | moonshine | groq | deepgram | openai
+    # parakeet | nemotron | moonshine | groq | deepgram | openai | elevenlabs
     # Parakeet TDT 0.6B v3 (local) adds native punctuation, capitalization & 25 languages.
     # Nemotron streams live while you speak; Groq / Deepgram / OpenAI give cloud accuracy.
     engine: str = "parakeet"
@@ -80,6 +80,8 @@ class SttConfig:
     openai_model: str = "gpt-4o-mini-transcribe"
     openai_base_url: str = "https://api.openai.com/v1"
     openai_api_key_env: str = "OPENAI_API_KEY"
+    elevenlabs_model: str = "scribe_v3"
+    elevenlabs_api_key_env: str = "ELEVENLABS_API_KEY"
 
 
 @dataclass
@@ -139,9 +141,20 @@ class CliProviderConfig:
     effort: str = ""  # optional reasoning effort (e.g. "low" for fast voice talker)
 
 
+ELEVENLABS_REALTIME_MODELS = {
+    "eleven_realtime_v1_max": "Realtime Max",
+    "eleven_realtime_v1_mini": "Realtime Mini",
+}
+
+
+@dataclass
+class ElevenLabsBrainConfig:
+    model: str = "eleven_realtime_v1_max"
+
+
 @dataclass
 class BrainConfig:
-    # claude | opencode | codex | agy | gemini | local | openai | auto
+    # claude | opencode | codex | agy | gemini | elevenlabs | local | openai | auto
     talker: str = "claude"
     # claude | opencode | codex | agy | gemini | off | auto
     worker: str = "claude"
@@ -161,6 +174,7 @@ class BrainConfig:
     codex: CliProviderConfig = field(default_factory=CliProviderConfig)
     agy: CliProviderConfig = field(default_factory=lambda: CliProviderConfig(effort="low"))
     gemini: CliProviderConfig = field(default_factory=CliProviderConfig)
+    elevenlabs: ElevenLabsBrainConfig = field(default_factory=ElevenLabsBrainConfig)
 
 
 @dataclass
@@ -213,6 +227,13 @@ class WakeConfig:
 
 
 @dataclass
+class ElevenLabsConfig:
+    agent_id: str = ""  # ElevenAgents agent for live calls
+    api_key_env: str = "ELEVENLABS_API_KEY"
+    live_calls: bool = False
+
+
+@dataclass
 class Config:
     name: str = "Omi"  # what the assistant calls itself
     # Free local speech models and stop the Claude processes after this many seconds
@@ -222,6 +243,7 @@ class Config:
     wake: WakeConfig = field(default_factory=WakeConfig)
     stt: SttConfig = field(default_factory=SttConfig)
     tts: TtsConfig = field(default_factory=TtsConfig)
+    elevenlabs: ElevenLabsConfig = field(default_factory=ElevenLabsConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     web: WebConfig = field(default_factory=WebConfig)

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import numpy as np
 
 from omi.config import WebConfig
+from omi.daemon import CALL_BUSY
 from omi.protocol import WEB_AUDIO_HEADER, WEB_COMMANDS
 from omi.web.websocket import WebSocket, accept_key
 
@@ -345,6 +346,8 @@ class WebClient:
         cmd = req.get("cmd")
         if cmd not in WEB_COMMANDS:
             raise RequestError(f"unknown command: {cmd}")
+        if self.daemon.in_voice_call and cmd in ("ptt_start", "ptt_stop", "say", "stop"):
+            raise RequestError(CALL_BUSY)
         s = self.session
         if cmd == "ptt_start":
             await self.daemon.release_mic()  # the desktop key's capture must not feed this one
@@ -416,6 +419,9 @@ class WebClient:
                 res = await s.end_utterance(out=out)
             else:
                 await self.daemon.ready.wait()
+                if self.daemon.in_voice_call:
+                    self.send({"event": "error", "text": CALL_BUSY, "cmd": "say"})
+                    return
                 res = await s.run_turn(text, out=out)
         finally:
             self.played.pop(out.seq, None)

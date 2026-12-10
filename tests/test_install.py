@@ -326,13 +326,16 @@ def test_bar_widget_runs_against_a_fake_daemon(tmp_path):
     checks = [line[line.index("CHECK "):] for line in output.splitlines() if "CHECK " in line]
     assert "HARNESS DONE" in output, output[-3000:]
     assert checks and all(c.startswith("CHECK pass") for c in checks), "\n".join(checks)
-    assert len(checks) == 25, "\n".join(checks)
+    assert len(checks) == 32, "\n".join(checks)
     for bad in ("TypeError", "ReferenceError", "is not a type", "unavailable", "Cannot assign", "Unable to assign"):
         assert bad not in output, output[-3000:]
     requests = [json.loads(line) for line in log.read_text().splitlines()]
     assert {"cmd": "confirm", "answer": True, "id": "q-1"} in requests
     assert {"cmd": "say", "text": "open the browser"} in requests
     assert {"cmd": "stop"} in requests
+    assert {"cmd": "call_start"} not in requests
+    assert {"cmd": "set", "key": "wake.look_to_talk", "value": "off", "save": True} in requests
+    assert {"cmd": "set", "key": "wake.look_to_talk", "value": "on", "save": True} in requests
 
 
 def test_an_updated_widget_restarts_the_bar(home):

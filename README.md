@@ -17,7 +17,7 @@ A local-first voice assistant and animated on-screen companion for Omarchy & Hyp
 - **Only my voice** (optional): Save your voice during `omi look-tune` and Omi ignores everyone else, including the TV and videos. Add housemates with `omi voice add NAME`. Voiceprints stay on your PC (readable only by you) and are deleted when you turn it off; short words like "stop" always work.
 - **Best local & cloud STT and TTS**:
   - **Local STT**: **NVIDIA Parakeet TDT 0.6B v3** (default: 10x faster than streaming, native punctuation & capitalization, 25 languages), **Nemotron Streaming 160ms**, or **Moonshine**.
-  - **Cloud STT**: **Groq Whisper Large v3 Turbo** (`GROQ_API_KEY`), **Deepgram Nova-3** (`DEEPGRAM_API_KEY`), or **OpenAI `gpt-4o-mini-transcribe`** (`OPENAI_API_KEY`).
+  - **Cloud STT**: **Groq Whisper Large v3 Turbo** (`GROQ_API_KEY`), **Deepgram Nova-3** (`DEEPGRAM_API_KEY`), **OpenAI `gpt-4o-mini-transcribe`** (`OPENAI_API_KEY`), or **ElevenLabs Scribe v3** (`ELEVENLABS_API_KEY`).
   - **Local & Cloud TTS**: **Kokoro v1.0** (default local neural), **Piper**, **OpenAI `gpt-4o-mini-tts`** (`OPENAI_API_KEY`), or **ElevenLabs `eleven_flash_v2_5`** (`ELEVENLABS_API_KEY`). Switch live from the bar Settings drawer or `omi engines`.
 - **Animated companion mascot**: Lives in the Omarchy bar and pops up as a click-through floating overlay with speech bubbles, pointing/highlighting (`point_at`, `highlight_window`), and cursor-following eyes.
 - **Follows your Omarchy theme live**: Bar icon, floating companion, conversation panel, and mobile web PWA automatically adapt to your active Omarchy theme (`Commons.Color` / `~/.local/state/omarchy/current/theme/colors.toml`).
@@ -91,7 +91,7 @@ Live runtime tweaks:
 omi providers                  # see all supported AI providers & installed CLIs
 omi engines                    # see local & cloud STT/TTS engines and readiness
 omi set brain.talker opencode  # switch provider live (claude|opencode|codex|agy|gemini|local|auto)
-omi set stt.engine parakeet    # switch STT live (parakeet|nemotron|moonshine|groq|deepgram|openai)
+omi set stt.engine parakeet    # switch STT live (parakeet|nemotron|moonshine|groq|deepgram|openai|elevenlabs)
 omi set tts.engine kokoro      # switch TTS live (kokoro|piper|openai|elevenlabs)
 omi set tts.voice bm_george    # switch active voice live
 omi set wake.enabled off       # pause/resume always-on wake word live
@@ -99,6 +99,22 @@ omi set wake.look_to_talk on   # talk while facing the screen, no wake word (use
 omi set wake.camera auto       # which webcam look to talk uses (a wrong name lists your cameras)
 omi say "what's running in my terminal?"
 ```
+
+### ElevenLabs as Omi’s talker
+
+Choose **ElevenLabs** under **Who answers**, or run `omi set brain.talker elevenlabs --save`. Omi uses Eleven Realtime to answer regular spoken and typed requests. Omi still handles wake, interruptions, memory, desktop tools, confirmations and background work. The **Model** picker offers Realtime Max and Mini. Tasks that need to inspect screenshots go through Omi’s background worker.
+
+Sign in with the [ElevenLabs CLI](https://elevenlabs.io/docs/eleven-agents/operate/cli) or set `ELEVENLABS_API_KEY` in Omi’s environment. Choose ElevenLabs under **Speaking** to hear an ElevenLabs voice. **Hearing** controls transcription and needs `ELEVENLABS_API_KEY` when set to ElevenLabs.
+
+### Calls with a hosted ElevenLabs agent
+
+Create a voice-enabled agent in [ElevenAgents](https://elevenlabs.io/docs/eleven-agents/quickstart). Set its microphone format to 16 kHz PCM and its reply format to PCM. Install the [ElevenLabs CLI](https://elevenlabs.io/docs/eleven-agents/operate/cli) and run `elevenlabs auth login`, or give the Omi daemon `ELEVENLABS_API_KEY` with ElevenAgents access. Save the agent ID with `omi set elevenlabs.agent_id AGENT_ID --save` and verify access with `omi call check`.
+
+Keep the agent private and run `omi call setup` once to attach Omi’s desktop tool. Run `omi call start` to start a call, or choose **ElevenLabs** under **Who answers** and run `omi set elevenlabs.live_calls on --save`. With that setting, push-to-talk, Wake, and Look to Talk send your first request into a live call.
+
+Talk naturally and interrupt by speaking. Say “hang up”, use **Stop** in the desktop panel, or press **Super+Alt+Esc** to end the call. `omi call status` shows connection errors.
+
+The hosted agent streams its own voice and can call Omi’s desktop tools, memory, and background worker. Approve sensitive actions in Omi’s panel or with `omi yes`. Omi saves call transcripts through its usual local memory. The microphone streams to ElevenLabs while the call is open and the agent’s retention settings apply. Only My Voice and Look to Talk control entry into the call.
 
 ## Uninstall
 

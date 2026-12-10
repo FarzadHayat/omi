@@ -33,12 +33,13 @@ camera = ""              # Webcam for look to talk: "" = first camera, or an id 
 
 [stt]
 # Local:  "parakeet" (Parakeet TDT 0.6B v3, punctuated, 25 langs) | "nemotron" (streaming) | "moonshine"
-# Cloud:  "groq" (GROQ_API_KEY) | "deepgram" (DEEPGRAM_API_KEY) | "openai" (OPENAI_API_KEY)
+# Cloud:  "groq" (GROQ_API_KEY) | "deepgram" (DEEPGRAM_API_KEY) | "openai" (OPENAI_API_KEY) | "elevenlabs" (ELEVENLABS_API_KEY)
 engine = "parakeet"
 threads = 4
 language = ""  # empty = auto-detect
 # Words speech recognition should boost (names, tools, jargon you say often)
 hotwords = ["Omi", "Omarchy", "Hyprland"]
+elevenlabs_model = "scribe_v3"
 
 [tts]
 # Local:  "kokoro" (neural fp32) | "piper" (ultra-light CPU)
@@ -48,8 +49,13 @@ kokoro_voice = "af_heart"  # e.g. af_heart, af_bella, am_adam, bf_emma, bm_georg
 openai_voice = "coral"     # e.g. coral, alloy, nova, sage, verse
 speed = 1.0
 
+[elevenlabs]
+agent_id = ""  # Optional ElevenAgents ID for live desktop calls
+api_key_env = "ELEVENLABS_API_KEY"  # Environment variable name for calls
+live_calls = false  # Start a live call from the desktop mic when ElevenLabs is the talker
+
 [brain]
-# Talker: claude | opencode | codex | agy | gemini | local | openai | auto
+# Talker: claude | opencode | codex | agy | gemini | elevenlabs | local | openai | auto
 # Worker: claude | opencode | codex | agy | gemini | off | auto
 # Subscription CLIs use your existing CLI login (no API keys required).
 talker = "claude"
@@ -86,6 +92,9 @@ effort = "low"
 # Uses your Google account login in `gemini` CLI
 model = ""
 worker_model = ""
+
+[brain.elevenlabs]
+model = "eleven_realtime_v1_max"  # Or eleven_realtime_v1_mini
 
 [brain.local]
 # Works with llama-server (leave base_url empty), Ollama ("http://127.0.0.1:11434/v1"),

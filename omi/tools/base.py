@@ -77,7 +77,7 @@ class ToolRegistry:
             for t in self.tools.values()
         ]
 
-    async def call(self, name: str, args: dict[str, Any]) -> ToolResult:
+    async def call(self, name: str, args: dict[str, Any], *, confirm: ConfirmFn | None = None) -> ToolResult:
         """The single entry point for running a tool. Never raises: errors come back
         as ToolResult(ok=False). Enforces the safety model."""
         tool = self.tools.get(name)
@@ -91,7 +91,8 @@ class ToolRegistry:
             return ToolResult(True, f"Dry run: would call {name}.", {"args": args})
         if safety == "destructive":
             question = tool.confirm_prompt(args) if tool.confirm_prompt else f"Run {name}?"
-            if self.confirm is None or not await self.confirm(question):
+            ask = confirm if confirm is not None else self.confirm
+            if ask is None or not await ask(question):
                 return ToolResult(False, NOT_CONFIRMED)
         try:
             return await tool.fn(**args)

@@ -4,6 +4,7 @@ Supported providers:
   - groq:     Groq Whisper Large v3 Turbo (~150 ms cloud latency, GROQ_API_KEY)
   - deepgram: Deepgram Nova-3 (smart formatting + keyterms, DEEPGRAM_API_KEY)
   - openai:   OpenAI gpt-4o-mini-transcribe / gpt-4o-transcribe (OPENAI_API_KEY)
+  - elevenlabs: ElevenLabs Scribe (ELEVENLABS_API_KEY)
 
 API keys are always read from environment variables; secrets are never stored in config.
 """
@@ -160,3 +161,30 @@ class DeepgramSTT:
             return str(alt.get("transcript") or "").strip()
         except (KeyError, IndexError, TypeError):
             return ""
+
+
+class ElevenLabsSTT:
+    """Transcribe a finished Omi utterance with ElevenLabs Scribe."""
+
+    def __init__(self, cfg: SttConfig, client: httpx.Client | None = None) -> None:
+        self.model = cfg.elevenlabs_model
+        self.language = cfg.language.strip()
+        self._api_key = _require_key(cfg.elevenlabs_api_key_env, "ElevenLabs")
+        self._client = client or httpx.Client(timeout=TIMEOUT_S)
+
+    def transcribe(self, pcm: np.ndarray) -> str:
+        audio = np.asarray(pcm, dtype=np.float32)
+        if audio.size < SAMPLE_RATE // 10 or float(np.max(np.abs(audio))) < 1e-5:
+            return ""
+        data = {"model_id": self.model, "tag_audio_events": "false", "timestamps_granularity": "none"}
+        if self.language:
+            data["language_code"] = self.language
+        resp = self._client.post(
+            "https://api.elevenlabs.io/v1/speech-to-text",
+            headers={"xi-api-key": self._api_key},
+            data=data,
+            files={"file": ("audio.wav", pcm_to_wav_bytes(audio), "audio/wav")},
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"ElevenLabs STT failed (HTTP {resp.status_code})")
+        return str(resp.json().get("text") or "").strip()

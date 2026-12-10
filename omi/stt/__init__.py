@@ -21,9 +21,10 @@ CLOUD_STT_ENV = {
     "groq": ("groq_api_key_env", "groq_model", "Groq Whisper"),
     "deepgram": ("deepgram_api_key_env", "deepgram_model", "Deepgram Nova"),
     "openai": ("openai_api_key_env", "openai_model", "OpenAI STT"),
+    "elevenlabs": ("elevenlabs_api_key_env", "elevenlabs_model", "ElevenLabs Scribe"),
 }
 
-STT_ORDER = ("parakeet", "nemotron", "moonshine", "groq", "deepgram", "openai")
+STT_ORDER = (*MODEL_FILES, *CLOUD_STT_ENV)
 
 
 def _local_installed(cfg: SttConfig, name: str) -> bool:
@@ -49,8 +50,7 @@ def available_stt_engines(cfg: SttConfig) -> list[dict[str, Any]]:
             "installed": _local_installed(cfg, name),
             "detail": detail,
         })
-    for name in ("groq", "deepgram", "openai"):
-        env_attr, model_attr, label = CLOUD_STT_ENV[name]
+    for name, (env_attr, model_attr, label) in CLOUD_STT_ENV.items():
         env_var = getattr(cfg, env_attr)
         model = getattr(cfg, model_attr)
         has_key = bool(os.environ.get(env_var, "").strip())
@@ -97,4 +97,8 @@ def create(cfg: SttConfig) -> STT:
         from omi.stt.cloud import OpenAISTT
 
         return OpenAISTT(cfg)
+    if cfg.engine == "elevenlabs":
+        from omi.stt.cloud import ElevenLabsSTT
+
+        return ElevenLabsSTT(cfg)
     raise ValueError(f"unknown stt engine: {cfg.engine}")

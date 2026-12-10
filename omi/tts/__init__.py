@@ -15,6 +15,8 @@ TTS_ORDER = ("kokoro", "piper", "openai", "elevenlabs")
 
 
 def available_tts_engines(cfg: TtsConfig) -> list[dict[str, Any]]:
+    from omi.elevenlabs import cli_path
+
     """Report all supported local and cloud TTS engines and whether each is ready."""
     return [
         {
@@ -42,8 +44,8 @@ def available_tts_engines(cfg: TtsConfig) -> list[dict[str, Any]]:
             "name": "elevenlabs",
             "label": "ElevenLabs",
             "kind": "cloud",
-            "installed": bool(os.environ.get(cfg.elevenlabs_api_key_env, "").strip()),
-            "detail": f"cloud · {cfg.elevenlabs_model} ({cfg.elevenlabs_api_key_env})",
+            "installed": bool(os.environ.get(cfg.elevenlabs_api_key_env, "").strip() or cli_path()),
+            "detail": f"cloud · {cfg.elevenlabs_model} ({cfg.elevenlabs_api_key_env} or CLI login)",
         },
     ]
 

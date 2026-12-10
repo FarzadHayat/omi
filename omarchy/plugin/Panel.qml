@@ -33,7 +33,8 @@ Panel {
   property alias companion: companionOverlay
 
   readonly property string phase: omi.phase
-  readonly property string stateLabel: strings.t("state." + phase)
+  readonly property bool callActive: omi.callPhase !== "idle"
+  readonly property string stateLabel: callActive ? strings.t("call." + omi.callPhase) : strings.t("state." + phase)
   readonly property string accessibleLabel: strings.t("orb.label").arg(stateLabel)
 
   // Floating on-screen Omi companion with live speech bubble and screen pointer.
@@ -49,7 +50,9 @@ Panel {
   property bool settingsOpen: false
   // Stop only shows while there is something to stop.
   readonly property bool busy: ["listening", "thinking", "speaking", "acting", "confirming"].indexOf(phase) >= 0
-  readonly property var rows: (omi.confirm ? ["yes", "no"] : []).concat(busy ? ["input", "stop", "wake", "settings"] : ["input", "wake", "settings"])
+  readonly property var rows: (omi.confirm ? ["yes", "no"] : []).concat(
+    callActive ? ["stop"].concat(omi.callPhase === "active" ? ["input", "settings"] : ["settings"])
+               : ["input", "wake", "look"].concat(busy ? ["stop"] : [], ["settings"]))
   readonly property string currentRow: cursorActive ? rows[Math.max(0, Math.min(rowIndex, rows.length - 1))] : ""
 
   readonly property var installedProviders: {
@@ -242,8 +245,9 @@ Panel {
     if (id === "yes") omi.answer(true)
     else if (id === "no") omi.answer(false)
     else if (id === "input") focusInput()
-    else if (id === "stop") omi.stop()
+    else if (id === "stop" && omi.callPhase !== "ending") omi.stop()
     else if (id === "wake") omi.toggleWake()
+    else if (id === "look") omi.toggleLook()
     else if (id === "settings") root.settingsOpen = !root.settingsOpen
   }
 
@@ -263,7 +267,7 @@ Panel {
   }
 
   onOpenedChanged: if (opened) {
-    cursorActive = omi.confirm !== null
+    cursorActive = callActive || omi.confirm !== null
     rowIndex = 0
     Qt.callLater(function() { transcriptView.positionViewAtEnd() })
   } else {
@@ -278,6 +282,14 @@ Panel {
         root.setRowCursor("yes")
       }
     }
+  }
+
+  onCallActiveChanged: if (opened && callActive) {
+    keyCatcher.forceActiveFocus()
+    cursorActive = true
+    rowIndex = 0
+  } else if (opened && omi.connected) {
+    focusInput()
   }
 
   implicitWidth: button.implicitWidth
@@ -320,7 +332,7 @@ Panel {
     owner: root
     bar: root.bar
     open: root.opened
-    focusTarget: omi.confirm || !omi.connected ? keyCatcher : input
+    focusTarget: root.callActive || omi.confirm || !omi.connected ? keyCatcher : input
     contentWidth: panel.fittedContentWidth(Style.space(380))
     // Settings grow into the screen's spare height so there is less to scroll.
     contentHeight: panel.fittedContentHeight(column.implicitHeight,
@@ -339,7 +351,7 @@ Panel {
         var key = t.toLowerCase()
         if (key === "y" && omi.confirm) omi.answer(true)
         else if (key === "n" && omi.confirm) omi.answer(false)
-        else if (key === "i") root.focusInput()
+        else if (key === "i" && input.enabled) root.focusInput()
       }
 
       ColumnLayout {
@@ -397,6 +409,7 @@ Panel {
             }
 
             Text {
+              visible: !root.callActive
               Layout.fillWidth: true
               textFormat: Text.PlainText
               text: root.phase === "offline" ? strings.t("hint.offline") : (omi.wakeEnabled ? strings.t("hint.wake") : strings.t("hint.talk"))
@@ -466,14 +479,16 @@ Panel {
 
           delegate: Column {
             required property var modelData
+            readonly property string roleLabel: strings.t(modelData.role === "assistant" && modelData.source === "elevenlabs"
+              ? "role.elevenlabs" : "role." + modelData.role)
             width: transcriptView.width - Style.space(8)
             spacing: Style.space(1)
             Accessible.role: Accessible.StaticText
-            Accessible.name: strings.t("role." + modelData.role) + ": " + modelData.text
+            Accessible.name: roleLabel + ": " + modelData.text
 
             Text {
               textFormat: Text.PlainText
-              text: strings.t("role." + modelData.role)
+              text: parent.roleLabel
               color: modelData.role === "user" ? root.dim : Commons.Color.accent
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -592,7 +607,8 @@ Panel {
           id: input
           objectName: "requestField"
           Layout.fillWidth: true
-          enabled: omi.connected
+          enabled: omi.connected && visible
+          visible: !root.callActive || omi.callPhase === "active"
           placeholderText: strings.t("input.placeholder")
           hasCursor: root.currentRow === "input"
           foreground: root.foreground
@@ -614,45 +630,69 @@ Panel {
           }
         }
 
-        // ---- Stop ---------------------------------------------------------
+        // ---- Conversation controls ---------------------------------------
         RowLayout {
           Layout.fillWidth: true
           spacing: Style.space(8)
 
-          Button {
-            objectName: "stopButton"
-            visible: root.busy
-            text: strings.t("stop")
-            iconText: "\u{f04db}"
-            bordered: true
-            enabled: omi.connected
-            hasCursor: root.currentRow === "stop"
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            onHovered: function(on) { if (on) root.setRowCursor("stop") }
-            onClicked: omi.stop()
-            Accessible.role: Accessible.Button
-            Accessible.name: text
-          }
+          Flow {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: Style.space(8)
 
-          Button {
-            objectName: "wakeButton"
-            text: omi.wakeEnabled ? strings.t("wake.on") : strings.t("wake.off")
-            bordered: true
-            enabled: omi.connected
-            hasCursor: root.currentRow === "wake"
-            foreground: omi.wakeEnabled ? Commons.Color.accent : root.dim
-            fontFamily: root.fontFamily
-            onHovered: function(on) { if (on) root.setRowCursor("wake") }
-            onClicked: omi.toggleWake()
-            Accessible.role: Accessible.Button
-            Accessible.name: text
-          }
+            Button {
+              objectName: "wakeButton"
+              visible: !root.callActive
+              text: omi.wakeEnabled ? strings.t("wake.on") : strings.t("wake.off")
+              width: Math.min(implicitWidth, parent.width)
+              bordered: true
+              enabled: omi.connected
+              hasCursor: root.currentRow === "wake"
+              foreground: omi.wakeEnabled ? Commons.Color.accent : root.dim
+              fontFamily: root.fontFamily
+              onHovered: function(on) { if (on) root.setRowCursor("wake") }
+              onClicked: omi.toggleWake()
+              Accessible.role: Accessible.Button
+              Accessible.name: text
+            }
 
-          Item { Layout.fillWidth: true }
+            Button {
+              objectName: "lookButton"
+              visible: !root.callActive
+              text: strings.t(omi.lookToTalk ? "look.on" : "look.off")
+              width: Math.min(implicitWidth, parent.width)
+              bordered: true
+              enabled: omi.connected
+              hasCursor: root.currentRow === "look"
+              foreground: omi.lookToTalk ? Commons.Color.accent : root.dim
+              fontFamily: root.fontFamily
+              onHovered: function(on) { if (on) root.setRowCursor("look") }
+              onClicked: omi.toggleLook()
+              Accessible.role: Accessible.Button
+              Accessible.name: text
+            }
+
+            Button {
+              objectName: "stopButton"
+              visible: root.busy || root.callActive
+              text: strings.t("stop")
+              iconText: "\u{f04db}"
+              width: Math.min(implicitWidth, parent.width)
+              bordered: true
+              enabled: omi.connected && omi.callPhase !== "ending"
+              hasCursor: root.currentRow === "stop"
+              foreground: root.callActive ? root.urgent : root.foreground
+              fontFamily: root.fontFamily
+              onHovered: function(on) { if (on) root.setRowCursor("stop") }
+              onClicked: omi.stop()
+              Accessible.role: Accessible.Button
+              Accessible.name: text
+            }
+          }
 
           Button {
             objectName: "settingsButton"
+            Layout.alignment: Qt.AlignTop
             text: strings.t("settings.button")
             bordered: true
             enabled: omi.connected
@@ -1147,17 +1187,6 @@ Panel {
                   onClicked: omi.tuning ? omi.cancelLookTune() : omi.openLookTune()
                   Accessible.role: Accessible.Button
                   Accessible.name: omi.tuning ? strings.t("settings.tune_cancel_name") : strings.t("settings.tune_name")
-                }
-
-                Button {
-                  objectName: "lookButton"
-                  text: omi.lookToTalk ? strings.t("settings.on") : strings.t("settings.off")
-                  bordered: true
-                  foreground: omi.lookToTalk ? Commons.Color.accent : root.dim
-                  fontFamily: root.fontFamily
-                  onClicked: omi.toggleLook()
-                  Accessible.role: Accessible.Button
-                  Accessible.name: strings.t("settings.look") + ": " + text
                 }
               }
 

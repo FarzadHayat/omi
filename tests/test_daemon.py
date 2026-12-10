@@ -129,6 +129,135 @@ async def test_socket_permissions(daemon):
     assert stat.S_IMODE(daemon.socket_path.parent.stat().st_mode) == 0o700
 
 
+async def test_elevenlabs_call_returns_the_mic_to_omi(daemon, monkeypatch, tmp_path):
+    from omi import elevenlabs
+
+    d = daemon
+    entered = asyncio.Event()
+    released = asyncio.Event()
+
+    class Wake:
+        active = True
+
+        async def stop(self):
+            self.active = False
+
+        async def start(self):
+            self.active = True
+
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio):
+        assert agent_id == "agent_fixture" and key_env == "ELEVENLABS_API_KEY"
+        assert not d.wake.active
+        await connected(None)
+        await transcript("assistant", "Hello from ElevenLabs.")
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            released.set()
+
+    checked = []
+
+    async def check_access(agent_id, key_env):
+        checked.append((agent_id, key_env))
+
+    monkeypatch.setattr(elevenlabs, "run_call", run_call)
+    monkeypatch.setattr(elevenlabs, "check_access", check_access)
+    monkeypatch.setattr("omi.daemon.is_user_client", lambda _: True)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    d.config_path = tmp_path / "omi.toml"
+    d.call_mic = FakeAudioIn
+    d.wake = Wake()
+    await d.ready.wait()
+    assert not (await call(d, {"cmd": "call_start"}))[-1]["ok"]
+    assert (await call(d, {"cmd": "set", "key": "elevenlabs.agent_id", "value": "agent_fixture", "save": True}))[-1]["ok"]
+    assert (await call(d, {"cmd": "call_check"}))[-1]["ok"]
+    assert checked == [("agent_fixture", "ELEVENLABS_API_KEY")]
+    assert d.wake.active and not entered.is_set()
+    monkeypatch.setattr("omi.daemon.is_user_client", lambda _: False)
+    assert "Only you" in (await call(d, {"cmd": "call_start"}))[-1]["error"]
+    monkeypatch.setattr("omi.daemon.is_user_client", lambda _: True)
+    subscriber = await Client.open(d)
+    try:
+        await subscriber.send({"cmd": "subscribe"})
+        await subscriber.until_done(streaming=False)
+        assert (await call(d, {"cmd": "call_start"}))[-1]["ok"]
+        await asyncio.wait_for(entered.wait(), 2)
+        assert d.status()["voice_call"]["phase"] == "active"
+        caption = await subscriber.line()
+        while caption.get("event") != "transcript":
+            caption = await subscriber.line()
+        assert caption["source"] == "elevenlabs"
+        assert d.session.transcript[-1]["content"] == caption["text"]
+        assert (await call(d, {"cmd": "ptt_start"}))[-1]["ok"] is False
+        assert (await call(d, {"cmd": "call_start"}))[-1]["voice_call"]["phase"] == "active"
+        assert (await call(d, {"cmd": "stop"}))[-1]["ok"]
+        assert released.is_set() and d.wake.active
+        assert d.status()["voice_call"]["phase"] == "idle"
+        assert (await call(d, {"cmd": "say", "text": "hello"}))[-1]["reply"] == "Okay."
+
+        async def refuse(*args, **kwargs):
+            raise elevenlabs.CallError("ElevenLabs denied access.")
+
+        monkeypatch.setattr(elevenlabs, "run_call", refuse)
+        assert (await call(d, {"cmd": "call_start"}))[-1]["ok"]
+        while True:
+            event = await subscriber.line()
+            if event.get("event") == "voice_call" and event.get("error"):
+                break
+        assert event["phase"] == "idle" and event["error"] == "ElevenLabs denied access."
+        assert d.wake.active
+    finally:
+        await subscriber.close()
+    assert 'agent_id = "agent_fixture"' in d.config_path.read_text()
+
+
+async def test_live_utterance_uses_omi_confirmation_and_history(daemon, monkeypatch):
+    from omi import elevenlabs
+
+    d = daemon
+    d.call_mic = FakeAudioIn
+    d.cfg.elevenlabs.agent_id = "agent_fixture"
+    d.cfg.elevenlabs.live_calls = True
+    d.cfg.brain.talker = "elevenlabs"
+    approved = asyncio.Event()
+
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio):
+        assert len(initial_audio) == 512
+        assert "close_window" in context and "omi_desktop" in context
+        await connected(None)
+        await transcript("user", "Close that window.")
+        result = await tool("close_window", {})
+        assert result.ok
+        await transcript("assistant", "Closed.")
+        approved.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(elevenlabs, "run_call", run_call)
+    monkeypatch.setattr("omi.daemon.is_user_client", lambda _: True)
+    await d.ready.wait()
+    subscriber = await Client.open(d)
+    try:
+        await subscriber.send({"cmd": "subscribe"})
+        await subscriber.until_done(streaming=False)
+        d.audio_in.pcm = np.full(512, 0.1, np.float32)
+        assert (await call(d, {"cmd": "ptt_start"}))[-1]["ok"]
+        assert (await call(d, {"cmd": "ptt_stop"}))[-1]["voice_call"]["phase"] == "connecting"
+        while (event := await subscriber.line()).get("event") != "confirm_request":
+            pass
+        assert not d.calls and not d.out.writes
+        assert (await call(d, {"cmd": "confirm", "id": event["id"], "answer": True}))[-1]["ok"]
+        await asyncio.wait_for(approved.wait(), 2)
+        assert d.calls == [("close_window", {})]
+        assert d.session.history[-2:] == [
+            {"role": "user", "content": "Close that window."},
+            {"role": "assistant", "content": "Closed."},
+        ]
+        assert (await call(d, {"cmd": "stop"}))[-1]["ok"]
+    finally:
+        await subscriber.close()
+
+
 async def test_say_streams_events_then_done(daemon):
     lines = await call(daemon, {"cmd": "say", "text": "hello"})
     events = [m["event"] for m in lines if "event" in m]

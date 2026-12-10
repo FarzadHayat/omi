@@ -48,6 +48,7 @@ CLI_PROVIDERS = ("opencode", "codex", "agy", "gemini")
 AUTO_ORDER = ("claude", "opencode", "codex", "agy", "gemini")
 
 PROVIDER_INFO: dict[str, tuple[str, str]] = {
+    "elevenlabs": ("elevenlabs", "ElevenLabs API key or signed-in ElevenLabs CLI"),
     "claude": ("claude", "Claude Pro/Max subscription (Claude Code CLI)"),
     "opencode": ("opencode", "OpenCode Free / Copilot / multi-provider subs"),
     "codex": ("codex", "ChatGPT Plus/Pro subscription (Codex CLI)"),
@@ -67,6 +68,11 @@ def available_providers(cfg: Config) -> list[dict[str, Any]]:
         elif name == "claude":
             installed = shutil.which(binary) is not None
             model = cfg.brain.claude.model
+        elif name == "elevenlabs":
+            from omi.elevenlabs import cli_path
+
+            installed = bool(os.environ.get(cfg.elevenlabs.api_key_env, "").strip() or cli_path())
+            model = cfg.brain.elevenlabs.model
         else:
             installed = shutil.which(binary) is not None
             pcfg: CliProviderConfig = getattr(cfg.brain, name)

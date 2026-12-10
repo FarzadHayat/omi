@@ -446,6 +446,7 @@ class WakeListener:
         attention_factory: Callable[[], Attention] | None = None,
         look_vad_factory: Callable[[], Endpoint] | None = None,
         voice_gate: Callable[[np.ndarray], bool | None] | None = None,
+        live_turn: Callable[[list[np.ndarray]], Awaitable[bool]] | None = None,
     ) -> None:
         self.session = session
         self.cfg = cfg
@@ -474,6 +475,7 @@ class WakeListener:
         self._look_vad: Endpoint | None = None
         # "Only my voice": True/None lets a request through, False drops it (someone else).
         self._voice_gate = voice_gate
+        self._live_turn = live_turn
         self._look_failed: str | None = None  # why look to talk could not start
         self._control = asyncio.Lock()  # start, stop and look toggles can arrive together
         self._vad: Endpoint | None = None
@@ -881,7 +883,8 @@ class WakeListener:
                                 await self.session.cancel_utterance()
                                 cooldown_until = now + 0.3
                             elif speech_seen:
-                                turn_task = asyncio.create_task(self.session.end_utterance())
+                                if self._live_turn is None or not await self._live_turn(heard):
+                                    turn_task = asyncio.create_task(self.session.end_utterance())
                                 cooldown_until = now + self._post_speech_cooldown_s
                             else:
                                 await self.session.cancel_utterance()

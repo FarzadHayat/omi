@@ -57,10 +57,11 @@ function mascotOf(msg) {
 }
 
 // Returns a new list so QML sees the change.
-function appendLine(lines, role, text) {
+function appendLine(lines, role, text, source) {
   var clean = clip(text).trim()
   if (clean === "") return lines
-  var next = lines.concat([{ role: role === "user" ? "user" : (role === "progress" ? "progress" : "assistant"), text: clean }])
+  var next = lines.concat([{ role: role === "user" ? "user" : (role === "progress" ? "progress" : "assistant"),
+    text: clean, source: source === "elevenlabs" ? "elevenlabs" : "" }])
   return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next
 }
 

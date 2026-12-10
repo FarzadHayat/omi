@@ -54,6 +54,7 @@ Item {
   property var ttsEngines: []
   property var voices: ["af_heart", "af_bella", "am_adam", "bf_emma", "bm_george"]
   property string healthError: ""
+  property string callPhase: "idle"
   property string _pendingSay: ""
 
   function receive(line) {
@@ -79,7 +80,7 @@ Item {
       phase = next
       if (phase !== "confirming") confirm = null
     } else if (ev === "transcript") {
-      lines = Model.appendLine(lines, msg.role, msg.text)
+      lines = Model.appendLine(lines, msg.role, msg.text, msg.source)
       if (msg.role === "user") {
         lastUserText = Model.clip(msg.text, 240)
         liveSpeech = ""
@@ -91,6 +92,8 @@ Item {
       if (clause !== "") {
         liveSpeech = liveSpeech === "" ? clause : Model.clip(liveSpeech + " " + clause, 600)
       }
+    } else if (ev === "voice_call") {
+      updateVoiceCall(msg)
     } else if (ev === "progress") {
       lines = Model.appendLine(lines, "progress", msg.text)
       lastProgress = Model.clip(msg.text, 140)
@@ -156,6 +159,7 @@ Item {
       confirm = Model.confirmOf(msg)
     } else if (ev === undefined && msg.ok === true && typeof msg.state === "string") {
       phase = Model.knownState(msg.state)
+      updateVoiceCall(msg.voice_call)
       confirm = Model.confirmOf(msg.confirm)
       if (typeof msg.talker === "string") talker = msg.talker
       if (msg.engines) {
@@ -194,6 +198,11 @@ Item {
   function flash(message) {
     notice = message
     noticeTimer.restart()
+  }
+
+  function updateVoiceCall(call) {
+    callPhase = call && ["connecting", "active", "ending"].indexOf(call.phase) >= 0 ? call.phase : "idle"
+    if (call && call.error) flash(Model.clip(call.error, 300))
   }
 
   function clearMascot() {
@@ -370,6 +379,7 @@ Item {
           root.confirm = null
           root.mascot = null
           root.tuning = false
+          root.updateVoiceCall(null)
         }
       }
     }

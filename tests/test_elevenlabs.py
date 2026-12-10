@@ -1,0 +1,179 @@
+"""Exercise the ElevenAgents wire protocol without a cloud account or speakers."""
+
+import asyncio
+import base64
+import json
+import sys
+
+import httpx
+import numpy as np
+import pytest
+from websockets.asyncio.server import serve
+
+from omi import elevenlabs
+from omi.tools.base import ToolResult
+from tests.fakes import CaptureOut
+
+
+class Mic:
+    def __init__(self):
+        self.started = False
+        self.stopped = False
+        self.audio = asyncio.Queue()
+
+    async def start(self):
+        self.started = True
+        self.audio.put_nowait(np.full(512, 0.5, dtype=np.float32))
+
+    async def read(self):
+        return await self.audio.get()
+
+    async def stop(self):
+        self.stopped = True
+        return np.empty(0, dtype=np.float32)
+
+
+async def test_duplex_call_plays_pcm_and_cuts_interrupted_reply(monkeypatch):
+    async def agent(ws):
+        async def emit(kind, **fields):
+            await ws.send(json.dumps({"type": kind, **fields}))
+
+        async def audio(event_id, size):
+            samples = np.full(size, 1000, dtype="<i2")
+            await emit("audio", audio_event={"event_id": event_id,
+                                             "audio_base_64": base64.b64encode(samples).decode("ascii")})
+
+        assert json.loads(await ws.recv()) == {"type": "conversation_initiation_client_data"}
+        await emit("ping", ping_event={"event_id": 42})
+        assert json.loads(await ws.recv()) == {"type": "pong", "event_id": 42}
+        assert not mic.started
+        await emit("conversation_initiation_metadata", conversation_initiation_metadata_event={
+            "user_input_audio_format": "pcm_16000", "agent_output_audio_format": "pcm_24000",
+        })
+        encoded = json.loads(await ws.recv())["user_audio_chunk"]
+        samples = np.frombuffer(base64.b64decode(encoded), dtype="<i2")
+        assert len(samples) == 512 and np.all(samples == 16383)
+        await emit("user_transcript", user_transcription_event={"user_transcript": "Hi there."})
+        await audio(5, 64)
+        await emit("interruption", interruption_event={"event_id": 5})
+        await audio(5, 128)
+        await audio(6, 256)
+        await emit("agent_response", agent_response_event={"agent_response": "Hello!"})
+        await emit("client_tool_call", client_tool_call={"tool_call_id": "fixture", "tool_name": "desktop_tool"})
+        result = json.loads(await ws.recv())
+        assert result["tool_call_id"] == "fixture" and result["is_error"] is True
+
+    mic = Mic()
+    out = CaptureOut(speed=1000)
+    online = asyncio.Event()
+    captions = []
+
+    async def connected(send_text):
+        online.set()
+
+    async def transcript(role, text):
+        captions.append((role, text))
+
+    async with serve(agent, "127.0.0.1", 0) as server:
+        async def local_url(*args):
+            port = server.sockets[0].getsockname()[1]
+            return f"ws://127.0.0.1:{port}"
+
+        monkeypatch.setattr(elevenlabs, "_signed_url", local_url)
+        async with asyncio.timeout(3):
+            await elevenlabs.run_call("agent_fixture", "TEST_KEY", mic, out,
+                                      connected=connected, transcript=transcript)
+    assert online.is_set() and mic.started and mic.stopped
+    assert out.sample_rate == 24000
+    assert [size for _, size in out.writes] == [64, 256]
+    assert len(out.starts) == len(out.stops) == 2 and len(out.drains) == 1
+    assert captions == [("user", "Hi there."), ("assistant", "Hello!")]
+
+
+async def test_live_call_keeps_streaming_while_a_tool_waits(monkeypatch):
+    mic = Mic()
+    out = CaptureOut(speed=1000)
+    returned = asyncio.Event()
+    invoked = []
+
+    async def tool(name, args):
+        invoked.append((name, args))
+        await returned.wait()
+        return ToolResult(True, "Found it.")
+
+    async def noop(*args):
+        pass
+
+    async def agent(ws):
+        async def emit(kind, **fields):
+            await ws.send(json.dumps({"type": kind, **fields}))
+
+        assert json.loads(await ws.recv())["type"] == "conversation_initiation_client_data"
+        await emit("conversation_initiation_metadata", conversation_initiation_metadata_event={
+            "user_input_audio_format": "pcm_16000", "agent_output_audio_format": "pcm_24000",
+        })
+        assert json.loads(await ws.recv()) == {"type": "contextual_update", "text": "Omi tools"}
+        initial = json.loads(await ws.recv())["user_audio_chunk"]
+        assert np.frombuffer(base64.b64decode(initial), dtype="<i2").tolist() == [8191] * 12
+        assert "user_audio_chunk" in json.loads(await ws.recv())
+        await emit("client_tool_call", client_tool_call={
+            "tool_call_id": "premature", "tool_name": elevenlabs.CLIENT_TOOL, "parameters": {"action": "recall"},
+        })
+        assert json.loads(await ws.recv())["is_error"]
+        await emit("user_transcript", user_transcription_event={"user_transcript": "Call the memory tool."})
+        request = {"tool_call_id": "one", "tool_name": elevenlabs.CLIENT_TOOL,
+                   "parameters": {"action": "recall", "arguments_json": '{"query": "coffee"}'}}
+        await emit("client_tool_call", client_tool_call=request)
+        await emit("client_tool_call", client_tool_call=request)
+        await emit("ping", ping_event={"event_id": 1})
+        assert json.loads(await ws.recv()) == {"type": "pong", "event_id": 1}
+        returned.set()
+        assert json.loads(await ws.recv()) == {
+            "type": "client_tool_result", "tool_call_id": "one", "result": "Found it.", "is_error": False,
+        }
+
+    async with serve(agent, "127.0.0.1", 0) as server:
+        async def local_url(*args):
+            return f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+
+        monkeypatch.setattr(elevenlabs, "_signed_url", local_url)
+        async with asyncio.timeout(3):
+            await elevenlabs.run_call("agent_fixture", "TEST_KEY", mic, out, connected=noop,
+                                      transcript=noop, tool=tool, context="Omi tools",
+                                      initial_audio=np.full(12, 0.25, dtype=np.float32))
+    assert invoked == [("recall", {"query": "coffee"})]
+    assert mic.stopped
+
+
+@pytest.mark.parametrize("url, valid", [
+    ("wss://api.elevenlabs.io/v1/convai/conversation?signature=fake", True),
+    ("wss://other.example/v1/convai/conversation?signature=fake", False),
+])
+async def test_signed_call_url_stays_on_elevenlabs(monkeypatch, url, valid):
+    monkeypatch.setenv("TEST_KEY", "fake-key")
+
+    def sign(request):
+        assert request.url.path == "/v1/convai/conversation/get-signed-url"
+        assert request.url.params["agent_id"] == "agent_fixture"
+        assert request.headers["xi-api-key"] == "fake-key"
+        return httpx.Response(200, json={"signed_url": url})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sign))
+    monkeypatch.setattr(elevenlabs.httpx, "AsyncClient", lambda **_: client)
+    if valid:
+        assert await elevenlabs._signed_url("agent_fixture", "TEST_KEY") == url
+    else:
+        with pytest.raises(elevenlabs.CallError, match="Could not get a call connection"):
+            await elevenlabs._signed_url("agent_fixture", "TEST_KEY")
+
+
+async def test_call_can_use_cli_login_without_a_key(monkeypatch, tmp_path):
+    cli = tmp_path / "elevenlabs"
+    cli.write_text(f"#!{sys.executable}\n"
+                   "import sys, json\n"
+                   "assert sys.argv[1:6] == ['agents', 'conversations', 'get_signed_url', '--agent-id', 'agent_fixture']\n"
+                   "print(json.dumps({'signed_url': 'wss://api.elevenlabs.io/v1/convai/conversation?signature=fake'}))\n")
+    cli.chmod(0o700)
+    monkeypatch.delenv("TEST_KEY", raising=False)
+    monkeypatch.setattr(elevenlabs.shutil, "which", lambda command: str(cli) if command == "elevenlabs" else None)
+    assert await elevenlabs.check_access("agent_fixture", "TEST_KEY") is None
