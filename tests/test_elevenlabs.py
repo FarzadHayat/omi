@@ -109,11 +109,15 @@ async def test_live_call_keeps_streaming_while_a_tool_waits(monkeypatch):
         async def emit(kind, **fields):
             await ws.send(json.dumps({"type": kind, **fields}))
 
-        assert json.loads(await ws.recv())["type"] == "conversation_initiation_client_data"
+        assert json.loads(await ws.recv()) == {
+            "type": "conversation_initiation_client_data",
+            "conversation_config_override": {"tts": {"voice_id": "brian"}},
+        }
         await emit("conversation_initiation_metadata", conversation_initiation_metadata_event={
             "user_input_audio_format": "pcm_16000", "agent_output_audio_format": "pcm_24000",
         })
         assert json.loads(await ws.recv()) == {"type": "contextual_update", "text": "Omi tools"}
+        assert json.loads(await ws.recv()) == {"type": "user_message", "text": "Say hi."}
         initial = json.loads(await ws.recv())["user_audio_chunk"]
         assert np.frombuffer(base64.b64decode(initial), dtype="<i2").tolist() == [8191] * 12
         assert "user_audio_chunk" in json.loads(await ws.recv())
@@ -141,7 +145,8 @@ async def test_live_call_keeps_streaming_while_a_tool_waits(monkeypatch):
         async with asyncio.timeout(3):
             await elevenlabs.run_call("agent_fixture", "TEST_KEY", mic, out, connected=noop,
                                       transcript=noop, tool=tool, context="Omi tools",
-                                      initial_audio=np.full(12, 0.25, dtype=np.float32))
+                                      initial_audio=np.full(12, 0.25, dtype=np.float32),
+                                      voice_id="brian", opening="Say hi.")
     assert invoked == [("recall", {"query": "coffee"})]
     assert mic.stopped
 

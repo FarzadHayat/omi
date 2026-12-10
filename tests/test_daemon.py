@@ -16,7 +16,7 @@ import soundfile as sf
 
 from omi import cli
 from omi.config import Config
-from omi.daemon import Daemon
+from omi.daemon import VOICE_SWITCHED, Daemon
 from omi.events import TextDelta, TurnDone
 from omi.session import Session
 from tests.fakes import (
@@ -145,7 +145,8 @@ async def test_elevenlabs_call_returns_the_mic_to_omi(daemon, monkeypatch, tmp_p
         async def start(self):
             self.active = True
 
-    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio, playback_speed):
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio, playback_speed,
+                       voice_id, opening, heard_user=False):
         assert agent_id == "agent_fixture" and key_env == "ELEVENLABS_API_KEY"
         assert not d.wake.active
         await connected(None)
@@ -212,6 +213,47 @@ async def test_elevenlabs_call_returns_the_mic_to_omi(daemon, monkeypatch, tmp_p
     assert 'agent_id = "agent_fixture"' in d.config_path.read_text()
 
 
+async def test_changing_voice_mid_call_calls_back_in_that_voice(daemon, monkeypatch):
+    from omi import elevenlabs
+
+    d = daemon
+    calls = []
+    connected_again = asyncio.Event()
+
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio,
+                       playback_speed, voice_id, opening, heard_user=False):
+        calls.append({"voice": voice_id, "opening": opening, "context": context})
+        await connected(None)
+        if len(calls) == 1:
+            await transcript("user", "Use Brian's voice.")
+            await out.write(np.zeros(160, dtype=np.float32))  # the agent says it will switch
+        else:
+            connected_again.set()
+        await asyncio.Future()
+
+    async def new_tts(value):
+        return FakeTTS()
+
+    monkeypatch.setattr(elevenlabs, "run_call", run_call)
+    monkeypatch.setattr("omi.daemon.REDIAL_QUIET_S", 0.05)
+    monkeypatch.setattr("omi.daemon.REDIAL_REPLY_S", 0.1)
+    d.factories["tts.voice"] = new_tts
+    d.cfg.elevenlabs.agent_id = "agent_fixture"
+    d.cfg.tts.engine = "elevenlabs"
+    d._call_voice_ok = True
+    d.call_mic = FakeAudioIn
+    await d.ready.wait()
+    await d._start_voice_call(quiet=True)
+    while not calls:
+        await asyncio.sleep(0.01)
+    await d._set("tts.voice", "brian_id", save=False)
+    await asyncio.wait_for(connected_again.wait(), 3)
+    assert [c["voice"] for c in calls] == ["21m00Tcm4TlvDq8ikWAM", "brian_id"]
+    assert calls[1]["opening"] == VOICE_SWITCHED and not calls[0]["opening"]
+    assert "Use Brian's voice." in calls[1]["context"]
+    await d._stop_voice_call()
+
+
 async def test_live_utterance_uses_omi_confirmation_and_history(daemon, monkeypatch):
     from omi import elevenlabs
 
@@ -222,7 +264,8 @@ async def test_live_utterance_uses_omi_confirmation_and_history(daemon, monkeypa
     d.cfg.brain.talker = "elevenlabs"
     approved = asyncio.Event()
 
-    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio, playback_speed):
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio, playback_speed,
+                       voice_id, opening, heard_user=False):
         assert len(initial_audio) == 512
         assert "close_window" in context and "omi_desktop" in context
         await connected(None)

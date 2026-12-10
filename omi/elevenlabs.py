@@ -32,6 +32,7 @@ Connected = Callable[[SendText], Awaitable[None]]
 Transcript = Callable[[str, str], Awaitable[None]]
 CallTool = Callable[[str, dict[str, Any]], Awaitable[ToolResult]]
 CLIENT_TOOL = "omi_desktop"
+log = logging.getLogger(__name__)
 # The handshake URL carries a short-lived credential. Keep it out of debug logs.
 socket_log = logging.getLogger(__name__ + ".socket")
 socket_log.setLevel(logging.CRITICAL + 1)
@@ -105,6 +106,12 @@ async def cli_json(key_env: str, *args: str, payload: dict | None = None) -> dic
     return json.loads(output)
 
 
+async def list_voices(key_env: str) -> list[tuple[str, str]]:
+    """The account's voices, premade and its own, as (voice id, name)."""
+    data = await cli_json(key_env, "voices", "search", "--page-size", "100")
+    return [(v["voice_id"], v.get("name") or v["voice_id"]) for v in data.get("voices") or [] if v.get("voice_id")]
+
+
 async def check_access(agent_id: str, key_env: str) -> None:
     """Verify the agent and credentials without opening a billable conversation."""
     await _signed_url(agent_id, key_env)
@@ -118,16 +125,28 @@ async def run_call(
     context: str = "",
     initial_audio: np.ndarray | None = None,
     playback_speed: Callable[[], float] = lambda: 1.0,
+    voice_id: str = "",
+    opening: str = "",
+    heard_user: bool = False,
 ) -> None:
+    """voice_id speaks the call in that voice instead of the agent's own; the agent
+    must allow it (prepare_live_agent does). opening is sent as the user's first
+    message without showing it, so the agent speaks first. heard_user lets tools run
+    before the user speaks, for a call that continues one where they already did."""
     url = await _signed_url(agent_id, key_env)
     try:
         async with connect(url, proxy=None, open_timeout=CONNECT_TIMEOUT, close_timeout=1, logger=socket_log) as ws:
-            await ws.send(json.dumps({"type": "conversation_initiation_client_data"}))
+            start: dict[str, Any] = {"type": "conversation_initiation_client_data"}
+            if voice_id:
+                start["conversation_config_override"] = {"tts": {"voice_id": voice_id}}
+            await ws.send(json.dumps(start))
             async with asyncio.timeout(CONNECT_TIMEOUT):
                 rate = await _audio_format(ws)
             if context:
                 await _send(ws, "contextual_update", text=context)
-            await _stream(ws, mic, out, rate, connected, transcript, tool, initial_audio, playback_speed)
+            if opening:
+                await _send(ws, "user_message", text=opening)
+            await _stream(ws, mic, out, rate, connected, transcript, tool, initial_audio, playback_speed, heard_user)
     except (OSError, TimeoutError, WebSocketException):
         raise CallError("The call to ElevenLabs disconnected or could not connect.") from None
     except (KeyError, TypeError, ValueError):
@@ -165,7 +184,7 @@ async def _audio_format(ws: ClientConnection) -> int:
 async def _stream(
     ws: ClientConnection, mic: AudioIn, out: AudioOut, rate: int, connected: Connected, transcript: Transcript,
     tool: CallTool | None, initial_audio: np.ndarray | None,
-    playback_speed: Callable[[], float],
+    playback_speed: Callable[[], float], heard_user: bool = False,
 ) -> None:
     try:
         try:
@@ -173,6 +192,7 @@ async def _stream(
         except (RuntimeError, OSError):
             raise CallError("Omi could not open the microphone for the ElevenLabs call.") from None
         tools = _CallTools(ws, tool)
+        tools.heard_user = heard_user
 
         async def send_text(text: str) -> None:
             try:
@@ -240,6 +260,7 @@ class _CallTools:
             return
         self.seen.add(call_id)
         if not self.heard_user or self.handler is None or request.get("tool_name") != CLIENT_TOOL:
+            log.info("call tool refused: %s (heard user: %s)", request.get("tool_name"), self.heard_user)
             await self._result(call_id, ToolResult(False, "That tool is unavailable in this call."))
         elif self.pending is not None and not self.pending.done():
             await self._result(call_id, ToolResult(False, "Omi is still running another action."))

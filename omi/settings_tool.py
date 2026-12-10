@@ -46,16 +46,16 @@ SETTINGS: dict[str, Setting] = {
     "wake.sensitivity": Setting("how easily the wake word triggers", "low, medium, high"),
     "audio.sounds": Setting("chimes and sound effects", "on, off"),
     "tts.speed": Setting("speaking speed", "0.5 to 2.0, 1 is normal"),
-    "tts.voice": Setting("speaking voice", "a voice name, like af_heart or coral", after_turn=True),
+    "tts.voice": Setting("speaking voice", "a voice name or ID of the current engine, or next or previous; read it to list them", after_turn=True),
     "tts.engine": Setting("text to speech engine", "kokoro, piper, openai, elevenlabs", after_turn=True),
     "stt.engine": Setting("speech recognition engine",
                           "parakeet, nemotron, moonshine, groq, deepgram, openai, elevenlabs", after_turn=True),
     "brain.talker": Setting("the model Omi talks with",
                             "claude, opencode, codex, agy, gemini, elevenlabs, local, auto", after_turn=True),
-    "brain.model": Setting("the talker's model", "a model name, like haiku or sonnet", after_turn=True),
+    "brain.model": Setting("the talker's model", "a model of the current talker; read it to list them", after_turn=True),
     "brain.worker": Setting("the background worker for long jobs",
                             "claude, opencode, codex, agy, gemini, off, auto", after_turn=True),
-    "brain.worker_model": Setting("the background worker's model", "a model name", after_turn=True),
+    "brain.worker_model": Setting("the background worker's model", "a model of the current worker; read it to list them", after_turn=True),
     "brain.worker_mode": Setting("whether the worker asks before risky steps", "auto, unrestricted"),
 }
 ON = ("on", "true", "yes", "1", "enable", "enabled")
@@ -119,6 +119,87 @@ def _current(daemon: Any) -> dict[str, str]:
     }
 
 
+def _engines(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    return [(r["name"], "" if r["installed"] else "not set up") for r in rows]
+
+
+def _models(rows: list[dict[str, str]]) -> list[tuple[str, str]]:
+    """A model list without the empty "default" entry, which cannot be said back as a value."""
+    return [(r["value"], r["label"] if r["label"] != r["value"] else "") for r in rows if r["value"]]
+
+
+async def _voices(daemon: Any) -> list[tuple[str, str]]:
+    c = daemon.cfg.tts
+    if c.engine != "elevenlabs":
+        return [(v, "") for v in daemon._voice_list()]
+    from omi.elevenlabs import list_voices
+
+    try:
+        return await list_voices(c.elevenlabs_api_key_env)
+    except Exception as exc:
+        log.warning("could not list ElevenLabs voices: %s", exc)
+        return []
+
+
+async def _options(daemon: Any, key: str) -> list[tuple[str, str]]:
+    """What this setting can be set to right now, as (value, note) pairs: the voices of
+    the current speech engine, the models of the current brain, the installed engines."""
+    from omi.brain.catalog import model_options, worker_model_options
+    from omi.brain.cli_providers import resolve_provider
+    from omi.daemon import WAKE_CALL_MODES, WAKE_SENSITIVITY, WORKER_MODES
+    from omi.stt import available_stt_engines
+    from omi.tts import available_tts_engines
+
+    c = daemon.cfg
+    if key == "tts.voice":
+        return await _voices(daemon)
+    if key == "tts.engine":
+        return _engines(available_tts_engines(c.tts))
+    if key == "stt.engine":
+        return _engines(available_stt_engines(c.stt))
+    if key == "brain.talker":
+        return [(p["value"], "") for p in daemon._brain_info()["providers"]] + [("auto", "")]
+    if key == "brain.worker":
+        return [(p["value"], "") for p in daemon._brain_info()["worker_providers"]] + [("auto", "")]
+    if key == "brain.model":
+        return _models(model_options(c, resolve_provider(c.brain.talker)))
+    if key == "brain.worker_model":
+        worker = resolve_provider(c.brain.worker, role="worker")
+        return [] if worker == "off" else _models(worker_model_options(c, worker))
+    if key == "brain.worker_mode":
+        return [(m, "") for m in WORKER_MODES]
+    if key == "wake.call_mode":
+        return [(m, "") for m in WAKE_CALL_MODES]
+    if key == "wake.sensitivity":
+        return [(m, "") for m in WAKE_SENSITIVITY]
+    return []
+
+
+def _match_voice(voices: list[tuple[str, str]], said: str) -> tuple[str, str] | None:
+    """A voice by its ID or its name ("Brian" for "Brian - Relatable Everyman")."""
+    low = said.strip().lower()
+    for exact in (True, False):
+        for vid, name in voices:
+            short = name.split(" - ")[0].strip().lower()
+            if vid.lower() == low or (exact and short == low) or (not exact and short.startswith(low)):
+                return vid, name or vid
+    return None
+
+
+def _step_voice(voices: list[tuple[str, str]], now: str, said: str) -> tuple[str, str] | None:
+    """"next" or "previous" from the current voice, wrapping around the list."""
+    step = {"next": 1, "previous": -1, "prev": -1, "last": -1}.get(said.strip().lower())
+    if step is None:
+        return None
+    ids = [vid for vid, _ in voices]
+    at = ids.index(now) if now in ids else -1
+    return voices[(at + step) % len(voices)]
+
+
+def _say_options(options: list[tuple[str, str]]) -> str:
+    return ", ".join(f"{v} ({note})" if note else v for v, note in options)
+
+
 def _unreachable(daemon: Any, key: str, value: str) -> bool:
     """This change leaves no hands-free way to start a conversation."""
     after = {"wake.enabled": daemon.cfg.wake.enabled, "wake.look_to_talk": daemon.cfg.wake.look_to_talk}
@@ -149,19 +230,36 @@ def settings_tool(daemon: Any) -> Tool:
             return ToolResult(False, f"No setting called {key}. Settings: {', '.join(SETTINGS)}.")
         if not value.strip():
             if key:
-                return ToolResult(True, f"{key} is {current[key]}. Accepts {SETTINGS[key].values}.")
+                options = await _options(daemon, key)
+                accepts = _say_options(options) if options else SETTINGS[key].values
+                if key == "tts.voice" and not options:
+                    accepts = ("any ElevenLabs voice ID (I couldn't load the list)" if daemon.cfg.tts.engine == "elevenlabs"
+                               else "none: this engine's voice is its model file")
+                now = next((f"{v} ({note})" for v, note in options if v == current[key] and note), current[key])
+                return ToolResult(True, f"{key} is {now}. Options: {accepts}.",
+                                  {"value": current[key], "options": [v for v, _ in options]})
             return ToolResult(True, "; ".join(f"{k} {v}" for k, v in current.items()) + ".", current)
         value = _normal(key, value)
         if SETTINGS[key].values == "on, off" and value not in ("on", "off"):
             return ToolResult(False, f"{key} takes on or off.")
+        shown = value
+        if key == "tts.voice" and (voices := await _voices(daemon)):
+            found = _step_voice(voices, current[key], value) or _match_voice(voices, value)
+            if found is None:
+                return ToolResult(False, f"No voice called {value}. Voices: {_say_options(voices)}.")
+            value, shown = found[0], found[1].split(" - ")[0] or found[0]
         if value == current[key]:
-            return ToolResult(True, f"{key} is already {value}.")
+            return ToolResult(True, f"{key} is already {shown}.")
         note = f" You can still hold {TALK_KEY} to talk to me." if _unreachable(daemon, key, value) else ""
         if SETTINGS[key].after_turn:
             task = asyncio.create_task(_after_turn(daemon, key, value), name=f"omi-set-{key}")
             _pending.add(task)
             task.add_done_callback(_pending.discard)
-            return ToolResult(True, f"Setting {key} to {value} once I finish this reply.{note}")
+            if key == "tts.voice" and getattr(daemon, "in_voice_call", False):
+                # The call reconnects in the new voice, which then speaks first.
+                return ToolResult(True, f"Switching to {shown}. Say only a short 'One sec.' Do not ask how it "
+                                        "sounds; the new voice speaks next.")
+            return ToolResult(True, f"Setting {key} to {shown} once I finish this reply.{note}")
         try:
             reply = await daemon._set(key, value, save=True)
         except Exception as exc:
@@ -173,6 +271,7 @@ def settings_tool(daemon: Any) -> Tool:
         name="omi_settings",
         description="Read or change Omi's own settings when the user asks, including turning off how Omi "
                     "listens. Leave value empty to read; leave both empty to list every current value. "
+                    "Read one setting to hear every option it takes right now (voices, models, engines). "
                     "Changes are saved. Choosing a webcam has its own tool.\n" + lines,
         parameters={"type": "object", "properties": {
             "key": {"type": "string", "enum": list(SETTINGS)},

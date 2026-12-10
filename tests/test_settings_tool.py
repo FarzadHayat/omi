@@ -92,3 +92,55 @@ async def test_risky_changes_need_a_yes(daemon):
     assert res.text == NOT_CONFIRMED and asked and daemon.cfg.brain.worker_mode == "auto"
     assert (await reg.call("omi_settings", {"key": "audio.sounds", "value": "off"}, confirm=no)).ok
     assert len(asked) == 1
+
+
+async def test_reading_a_setting_lists_its_options(daemon):
+    tool = settings_tool.settings_tool(daemon)
+    voice = await tool.fn(key="tts.voice")
+    assert voice.ok and "af_heart, af_bella" in voice.text and "bm_george" in voice.data["options"]
+    daemon.cfg.tts.engine = "openai"
+    assert "shimmer" in (await tool.fn(key="tts.voice")).data["options"]
+    engines = await tool.fn(key="tts.engine")
+    assert engines.data["options"] == ["kokoro", "piper", "openai", "elevenlabs"]
+    assert (await tool.fn(key="stt.engine")).data["options"][:3] == ["parakeet", "nemotron", "moonshine"]
+    daemon.cfg.brain.talker = "claude"
+    assert (await tool.fn(key="brain.model")).data["options"] == ["haiku", "sonnet", "opus"]
+    assert (await tool.fn(key="wake.call_mode")).data["options"] == ["auto", "continuous", "single"]
+    assert (await tool.fn(key="wake.sensitivity")).data["options"] == ["low", "medium", "high"]
+    assert "auto" in (await tool.fn(key="brain.talker")).data["options"]
+    assert (await tool.fn(key="audio.sounds")).text == "audio.sounds is on. Options: on, off."
+
+
+async def test_lists_elevenlabs_voices_by_name(daemon, monkeypatch):
+    async def voices(_key_env):
+        return [("id1", "Sarah"), ("id2", "Roger")]
+
+    monkeypatch.setattr("omi.elevenlabs.list_voices", voices)
+    daemon.cfg.tts.engine = "elevenlabs"
+    daemon.cfg.tts.elevenlabs_voice_id = "id2"
+    res = await settings_tool.settings_tool(daemon).fn(key="tts.voice")
+    assert res.text == "tts.voice is id2 (Roger). Options: id1 (Sarah), id2 (Roger)."
+
+
+async def test_picks_an_elevenlabs_voice_by_name(daemon, monkeypatch):
+    async def voices(_key_env):
+        return [("id1", "Brian - Relatable Everyman"), ("id2", "Bella - Bright")]
+
+    monkeypatch.setattr("omi.elevenlabs.list_voices", voices)
+    daemon.cfg.tts.engine = "elevenlabs"
+    tool = settings_tool.settings_tool(daemon)
+    assert not (await tool.fn(key="tts.voice", value="Zed")).ok
+    monkeypatch.setattr(type(daemon), "in_voice_call", property(lambda _: True))
+    res = await tool.fn(key="tts.voice", value="bella")
+    assert res.ok and res.text.startswith("Switching to Bella.")
+
+
+async def test_next_voice_steps_through_the_list(daemon, monkeypatch):
+    async def voices(_key_env):
+        return [("id1", "Brian"), ("id2", "Bella")]
+
+    monkeypatch.setattr("omi.elevenlabs.list_voices", voices)
+    daemon.cfg.tts.engine = "elevenlabs"
+    daemon.cfg.tts.elevenlabs_voice_id = "id2"
+    res = await settings_tool.settings_tool(daemon).fn(key="tts.voice", value="next")
+    assert res.ok and "Brian" in res.text

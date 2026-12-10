@@ -10,6 +10,10 @@ import httpx
 from omi.elevenlabs import CLIENT_TOOL, CONNECT_TIMEOUT, HOST, CallError, cli_json
 
 TOOL_DESCRIPTION = "Run a local Omi action using the action list provided by the desktop client."
+# Seconds of silence before the agent checks in ("Are you still there?"), the longest
+# ElevenLabs allows, and before it ends a call nobody is talking in (one check-in, then bye).
+TURN_TIMEOUT_S = 30
+SILENCE_END_S = 60
 CLIENT_EVENTS = ("audio", "interruption", "user_transcript", "agent_response", "agent_response_complete", "client_tool_call")
 
 
@@ -33,9 +37,12 @@ async def prepare_live_agent(agent_id: str, key_env: str) -> None:
         try:
             agent = await request(
                 "GET", agent_path, ["get", "--agent-id", agent_id],
-                query="{platform_settings: {auth: {enable_auth: platform_settings.auth.enable_auth}}, "
+                query="{platform_settings: {auth: {enable_auth: platform_settings.auth.enable_auth}, "
+                      "voice_override: platform_settings.overrides.conversation_config_override.tts.voice_id}, "
                       "conversation_config: {agent: {prompt: {tool_ids: conversation_config.agent.prompt.tool_ids}}, "
-                      "conversation: {client_events: conversation_config.conversation.client_events}}}",
+                      "conversation: {client_events: conversation_config.conversation.client_events}, "
+                      "turn: {turn_timeout: conversation_config.turn.turn_timeout, "
+                      "silence_end_call_timeout: conversation_config.turn.silence_end_call_timeout}}}",
             )
             if not (agent.get("platform_settings") or {}).get("auth", {}).get("enable_auth"):
                 raise CallError("Enable authentication on your ElevenLabs agent before connecting desktop tools.")
@@ -44,10 +51,18 @@ async def prepare_live_agent(agent_id: str, key_env: str) -> None:
             events = conversation["conversation"].get("client_events") or []
             tool = await _find_or_create_tool(request)
             updated_events = list(dict.fromkeys([*events, *CLIENT_EVENTS]))
-            if tool not in attached or updated_events != events:
+            turn = conversation.get("turn") or {}
+            silence = {"turn_timeout": TURN_TIMEOUT_S, "silence_end_call_timeout": SILENCE_END_S}
+            voice_override = bool(agent["platform_settings"].get("voice_override"))
+            if (tool not in attached or updated_events != events or not voice_override
+                    or any(turn.get(k) != v for k, v in silence.items())):
                 payload = {"conversation_config": {
                     "agent": {"prompt": {"tool_ids": list(dict.fromkeys([*attached, tool]))}},
                     "conversation": {"client_events": updated_events},
+                    "turn": silence,
+                }, "platform_settings": {
+                    # Calls speak in the voice picked in Omi, not only the agent's own.
+                    "overrides": {"conversation_config_override": {"tts": {"voice_id": True}}},
                 }}
                 await request("PATCH", agent_path, ["update", "--agent-id", agent_id], body=payload, query="{agent_id: agent_id}")
         except (httpx.HTTPError, AttributeError, KeyError, OSError, TimeoutError, TypeError, ValueError):
