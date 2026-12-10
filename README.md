@@ -118,6 +118,24 @@ The hosted agent streams its own voice and can call Omi’s desktop tools, memor
 
 Use **Settings → Speech speed** to change playback pace during a live call. This preserves the voice’s pitch and requires `libsonic` for speeds other than 1x.
 
+## Testing speech and Look to Talk
+
+Run the voice lab to speak to Omi and check what comes out of its speakers. It runs a private copy of Omi with a virtual mic and speakers, separate from your desktop session. It uses the installed speech models and a predictable reply by default.
+
+```bash
+uv run python scripts/voice_lab.py ptt
+uv run python scripts/voice_lab.py wake
+uv run python scripts/voice_lab.py interrupt
+uv run python scripts/voice_lab.py look
+uv run python scripts/voice_lab.py look-still
+```
+
+`look` plays a short [public-domain White House clip](https://commons.wikimedia.org/wiki/File:2016-03-12_President_Obama%27s_Weekly_Address.webm) through the mic and camera. `look-still` plays the same audio with the camera frozen on the first frame and checks that Omi stays silent. These checks exercise face direction and lip motion on recorded frames. They require FFmpeg to extract the clip's audio.
+
+Use `--say` to generate a different prompt, `--wav` to play a recording, or `--video` to supply another camera clip. Use `--local-model /path/to/model.gguf` with a local llama-server installation to test generated replies, and `--expect-reply` to check a phrase in the recorded sound. Each run prints the artifact folder with `microphone.wav`, `reply.wav`, a transcript and timing trace, and logs.
+
+The lab defaults to a clean virtual microphone for repeatable interruption tests. Add `--echo-cancel` to check how Omi's echo canceller treats that input. Physical room acoustics, your webcam, and hosted ElevenLabs calls require separate checks.
+
 ## Uninstall
 
 Remove the systemd user service, Omarchy bar plugin, and keybinding block in one command:

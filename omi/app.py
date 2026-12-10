@@ -6,14 +6,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from omi.config import CONFIG_PATH, Config
 from omi.daemon import Daemon
 from omi.events import State, TextDelta, TurnContext, TurnDone
+
+if TYPE_CHECKING:
+    from omi.audio.wake import Attention
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +48,7 @@ class UnavailableTTS:
         raise RuntimeError(f"speech synthesis is unavailable: {self.reason}")
 
 
-async def build(cfg: Config) -> Daemon:
+async def build(cfg: Config, *, attention_factory: Callable[[], Attention] | None = None) -> Daemon:
     """Create every component (model loads run concurrently in threads) and return a
     Daemon whose start() warms the brains, worker and engines concurrently. A part that
     fails to load is replaced by a stand-in that explains itself, and is listed in
@@ -340,6 +344,7 @@ async def build(cfg: Config) -> Daemon:
         is_ptt_active=lambda: daemon._listening,
         broadcast=daemon.broadcast,
         play_sfx=sfx.play,
+        attention_factory=attention_factory,
         voice_gate=VoiceGate(lambda: cfg.wake.only_my_voice),
         live_turn=live_turn,
     )

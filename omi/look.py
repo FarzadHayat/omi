@@ -380,6 +380,20 @@ class LookTracker:
         spread = self.lips_moving(now)
         return spread is not None and spread >= self.lip_threshold
 
+    def _open_camera(self, cv2: Any) -> Any:
+        target = _camera_target(self.camera)  # re-read each try: a camera may be plugged in later
+        cap = cv2.VideoCapture(target, cv2.CAP_V4L2)
+        try:
+            if not cap.isOpened():
+                raise RuntimeError(f"cannot open camera {target} (missing or in use)")
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:
+            cap.release()
+            raise
+        return cap
+
     def _loop(self) -> None:
         import cv2
 
@@ -392,14 +406,9 @@ class LookTracker:
                 if not self.watching:
                     self._woken.wait(timeout=1.0)
                 continue
-            target = _camera_target(self.camera)  # re-read each try: a camera may be plugged in later
-            cap = cv2.VideoCapture(target, cv2.CAP_V4L2)
+            cap = None
             try:
-                if not cap.isOpened():
-                    raise RuntimeError(f"cannot open camera {target} (missing or in use)")
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_W)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_H)
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                cap = self._open_camera(cv2)
                 detector = cv2.FaceDetectorYN.create(str(MODEL_PATH), "", (FRAME_W, FRAME_H), MIN_SCORE, 0.3, 5)
                 mesh = cv2.dnn.readNetFromTFLite(str(MESH_PATH)) if self.lip_check else None
                 size: tuple[int, int] | None = None
@@ -437,5 +446,6 @@ class LookTracker:
             else:
                 continue  # quiet again: closed cleanly, nothing to wait out
             finally:
-                cap.release()
+                if cap is not None:
+                    cap.release()
             self._stop.wait(RETRY_S)
