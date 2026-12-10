@@ -314,7 +314,7 @@ Panel {
       x: (button.width - width) / 2
       y: (button.height - height) / 2
       size: Math.max(18, Style.bar.iconSize > 0 ? Style.bar.iconSize : Style.font.icon)
-      phase: root.phase
+      phase: omi.mascotPhase
       foreground: root.barForeground
       accent: Commons.Color.accent
       urgent: root.urgent
@@ -371,7 +371,7 @@ Panel {
             objectName: "panelMascot"
             persona: omi.mascotLook
             size: Math.max(36, Style.font.display)
-            phase: root.phase
+            phase: omi.mascotPhase
             foreground: Commons.Color.popups.text
             accent: Commons.Color.accent
             urgent: root.urgent

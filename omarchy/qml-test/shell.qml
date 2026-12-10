@@ -169,6 +169,10 @@ ShellRoot {
         shell.step = 6
       } else if (shell.step === 6 && h.callPhase === "idle") {
         shell.check("regular typing restored", shell.find(widget, "requestField").activeFocus)
+        h.receive(JSON.stringify({ event: "progress", text: "Reading the logs", job_id: "j1" }))
+        shell.check("background job shows the mascot working", h.phase === "idle" && shell.find(widget, "barMascot").phase === "acting", [h.phase, shell.find(widget, "barMascot").phase])
+        h.receive(JSON.stringify({ event: "progress", text: "Done", job_id: "j1", done: true, ok: true }))
+        shell.check("mascot rests when the job is done", shell.find(widget, "barMascot").phase === "idle", shell.find(widget, "barMascot").phase)
         shell.check("say", h.say("  open the browser  "))
         h.stop()
         shell.step = 3

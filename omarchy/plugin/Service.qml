@@ -40,6 +40,11 @@ Item {
   property string wakeSensitivity: "medium"
   property bool soundsEnabled: true
   property string mascotLook: "omi" // the look picked in Settings (ui.mascot)
+  property var jobs: ({})           // background worker jobs still running: job_id -> last update (ms)
+  readonly property bool working: Object.keys(jobs).length > 0
+  // What the mascot shows: busy (acting) while the worker runs a job in the background,
+  // even when Omi itself is idle between turns.
+  readonly property string mascotPhase: phase === "idle" && working ? "acting" : phase
   property bool lookToTalk: false  // webcam: talk while facing the screen, no wake word
   property bool onlyMyVoice: false  // ignore voices nobody saved
   property string lookCamera: ""   // chosen webcam id; "" = the first one
@@ -97,6 +102,12 @@ Item {
     } else if (ev === "voice_call") {
       updateVoiceCall(msg)
     } else if (ev === "progress") {
+      if (typeof msg.job_id === "string" && msg.job_id !== "") {
+        var running = Object.assign({}, jobs)
+        if (msg.done === true) delete running[msg.job_id]
+        else running[msg.job_id] = Date.now()
+        jobs = running
+      }
       lines = Model.appendLine(lines, "progress", msg.text)
       lastProgress = Model.clip(msg.text, 140)
     } else if (ev === "tune") {
@@ -247,6 +258,18 @@ Item {
     return cycleCallMode()
   }
 
+  Timer {
+    interval: 60000
+    repeat: true
+    running: root.working
+    onTriggered: {
+      var now = Date.now(), running = {}
+      for (var id in root.jobs)
+        if (now - root.jobs[id] < 15 * 60000) running[id] = root.jobs[id]
+      root.jobs = running
+    }
+  }
+
   function setMascotLook(name) {
     if (name === mascotLook) return true
     mascotLook = name  // show it at once; the daemon confirms with a settings event
@@ -389,6 +412,7 @@ Item {
         } else {
           if (root.sock === socket) root.sock = null
           root.phase = "offline"
+          root.jobs = ({})
           root.confirm = null
           root.mascot = null
           root.tuning = false

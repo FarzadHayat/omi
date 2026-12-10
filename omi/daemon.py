@@ -77,20 +77,62 @@ REDIAL_QUIET_S = 0.8  # the agent is done talking after this long without audio
 REDIAL_REPLY_S = 3.0  # how long to wait for the agent to start its reply
 REDIAL_WAIT_S = 10.0  # switch anyway after this long
 REDIAL_HISTORY = 20  # messages carried into the call in the new voice
+CALL_SPEAKING_TAIL_S = 0.25  # the mascot keeps talking this long past the last audio
+CALL_THINKING_MAX_S = 8.0  # a call shows Omi thinking at most this long after a request
 # Sent, unseen, when a call reconnects in a new voice, so the user hears it at once.
 VOICE_SWITCHED = "(Your voice was just changed. Say one short line in it, like \"How's this?\")"
 
 
 class _Heard:
-    """A call's speaker that remembers when it last played audio."""
+    """A call's speaker. Remembers when it last played audio, and knows whether the
+    agent's voice is playing right now, calling `changed` when that flips."""
 
-    def __init__(self, out: Any) -> None:
+    def __init__(self, out: Any, changed: Callable[[], Awaitable[None]] | None = None) -> None:
         self.out = out
+        self.changed = changed
         self.last = 0.0
+        self._rate = 0
+        self._until = 0.0  # when the audio written so far finishes playing
+        self._watch: asyncio.Task | None = None
+
+    async def start(self, rate: int) -> None:
+        self._rate = rate
+        await self.out.start(rate)
 
     async def write(self, pcm: Any) -> None:
-        self.last = monotonic()
+        now = monotonic()
+        self.last = now
+        if self._rate:
+            self._until = max(self._until, now) + len(pcm) / self._rate
         await self.out.write(pcm)
+        await self._changed()
+        if self._watch is None or self._watch.done():
+            self._watch = asyncio.create_task(self._until_quiet())
+
+    async def stop(self) -> None:
+        """Interrupted: the voice stops at once."""
+        self._until = 0.0
+        await self.out.stop()
+        await self._changed()
+
+    @property
+    def playing(self) -> bool:
+        return self._until > 0 and monotonic() < self._until + CALL_SPEAKING_TAIL_S
+
+    async def close(self) -> None:
+        self._until = 0.0
+        if self._watch is not None:
+            self._watch.cancel()
+            await asyncio.gather(self._watch, return_exceptions=True)
+
+    async def _until_quiet(self) -> None:
+        while self.playing:
+            await asyncio.sleep(0.05)
+        await self._changed()
+
+    async def _changed(self) -> None:
+        if self.changed is not None:
+            await self.changed()
 
     async def reply_done(self) -> None:
         """Wait for the agent to finish what it says next (or is saying), so a
@@ -106,6 +148,8 @@ class _Heard:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.out, name)
+
+
 KOKORO_VOICES = ("af_heart", "af_bella", "am_adam", "bf_emma", "bm_george")
 
 
@@ -845,6 +889,32 @@ class Daemon:
 
         s = self.session
         opened = False
+        out: _Heard | None = None
+        tools_running = 0
+        asked_at: float | None = None  # the user finished a request the agent has not answered
+        thinking: asyncio.Task | None = None  # ends the thinking look if no reply comes
+        live = True
+
+        async def show() -> None:
+            """What the mascot shows during the call: the call itself keeps Omi listening."""
+            nonlocal asked_at
+            if not live:
+                return
+            if out is not None and out.playing:
+                asked_at = None
+            if tools_running:
+                state = State.ACTING
+            elif out is not None and out.playing:
+                state = State.SPEAKING
+            elif asked_at is not None and monotonic() - asked_at < CALL_THINKING_MAX_S:
+                state = State.THINKING
+            else:
+                state = State.LISTENING
+            await s.show_call_state(state)
+
+        async def stop_thinking() -> None:
+            await asyncio.sleep(CALL_THINKING_MAX_S)
+            await show()
 
         async def connected(send_text: SendText) -> None:
             nonlocal opened
@@ -855,17 +925,27 @@ class Daemon:
                 await self._emit_voice_call()
 
         async def caption(role: str, text: str) -> None:
+            nonlocal asked_at, thinking
             if isinstance(text, str) and text.strip():
                 text = redact(text)
                 s.record_call_message(role, text)
                 await self.broadcast({**transcript(role, text), "source": "elevenlabs"})
                 if role == "user" and is_goodbye(text):
                     self._call_stop.set()
+                if role == "user" and not (out is not None and out.playing):
+                    asked_at = monotonic()
+                    if thinking is not None:
+                        thinking.cancel()
+                    thinking = asyncio.create_task(stop_thinking())
+                    await show()
 
         async def confirm(question: str) -> bool:
-            return await s.confirm(question, speak=False)
+            ok = await s.confirm(question, speak=False)
+            await show()  # the voice may have stopped while the question was up
+            return ok
 
         async def run_tool(name: str, args: dict[str, Any]) -> ToolResult:
+            nonlocal tools_running
             if self._call_stop.is_set():
                 return ToolResult(False, "The call is ending.")
             if name == "tune_look_to_talk":
@@ -873,7 +953,13 @@ class Daemon:
             if name == "capture_screen":
                 return ToolResult(False, "Use delegate to have Omi's worker inspect the screen.")
             await self.broadcast({"event": "tool", "phase": "start", "name": name})
-            result = await s.registry.call(name, args, confirm=confirm)
+            tools_running += 1
+            await show()
+            try:
+                result = await s.registry.call(name, args, confirm=confirm)
+            finally:
+                tools_running -= 1
+                await show()
             text = redact(result.text)
             log.info("call tool %s %s: %s", name, "ok" if result.ok else "failed", text[:160])
             await self.broadcast({"event": "tool", "phase": "end", "name": name, "ok": result.ok, "text": text})
@@ -904,7 +990,7 @@ class Daemon:
             listening = True
             assert self.call_mic is not None
             mic = self.call_mic()
-            out = _Heard(NullOut() if quiet else self.session.out)
+            out = _Heard(NullOut() if quiet else self.session.out, show)
             self._call_redial.clear()
             call_context, opening = context, ""
             while True:
@@ -944,6 +1030,13 @@ class Daemon:
             self._call_error = "Omi could not complete the ElevenLabs call."
         finally:
             self._call_send_text = None
+            if thinking is not None:
+                thinking.cancel()
+            if out is not None:
+                await out.close()
+                tools_running, asked_at = 0, None
+                await show()
+            live = False
             if listening:
                 await s.stop()
                 s._after_idle()

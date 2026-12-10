@@ -490,7 +490,7 @@ Item {
       opacity: overlay.contentRevealed ? 1 : 0
       scale: overlay.contentRevealed ? 1 : 0.96
       size: overlay.mascotSize
-      phase: root.phase
+      phase: root.service ? root.service.mascotPhase : "offline"
       showHalo: true
       foreground: Commons.Color.popups.text
       accent: Commons.Color.accent

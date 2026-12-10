@@ -513,6 +513,12 @@ class Session:
         elif self.state is State.LISTENING:
             await self._set_state(State.IDLE)
 
+    async def show_call_state(self, state: State) -> None:
+        """A live call: show what the call is doing (listening, thinking, speaking,
+        acting). A question waiting for the user's answer stays on screen."""
+        if self.state is not State.CONFIRMING and state is not State.CONFIRMING and state is not State.IDLE:
+            await self._set_state(state)
+
     async def stop(self) -> None:
         """Cut speech and cancel the running turn, confirmation and narration."""
         self.answer(False)

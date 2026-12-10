@@ -990,3 +990,58 @@ async def test_an_open_call_mic_that_heard_nothing_is_quiet(daemon):
     assert not daemon.quiet()
     await daemon.session.cancel_utterance()
     daemon.wake = None
+
+
+
+async def test_a_call_shows_what_omi_is_doing(daemon, monkeypatch):
+    """A live ElevenLabs call keeps Omi listening, so the call itself drives what the
+    mascot shows: thinking after a request, acting while a tool runs, speaking while
+    the agent's voice plays, and listening again when it stops or is interrupted."""
+    from omi import daemon as daemon_mod
+    from omi import elevenlabs
+    from omi.tools.base import ToolResult
+
+    d = daemon
+    monkeypatch.setattr(daemon_mod, "CALL_SPEAKING_TAIL_S", 0.05)
+    seen: dict[str, str] = {}
+    done = asyncio.Event()
+
+    async def registry_call(name, args, confirm=None):
+        seen["tool"] = d.session.state.value
+        return ToolResult(True, "done")
+
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio,
+                       playback_speed, voice_id, opening, heard_user=False):
+        await connected(None)
+        seen["open"] = d.session.state.value
+        await transcript("user", "open the browser")
+        seen["asked"] = d.session.state.value
+        await tool("open_app", {"name": "firefox"})
+        seen["after_tool"] = d.session.state.value
+        await out.start(1000)
+        await out.write(np.zeros(200, dtype=np.float32))  # 0.2 s of voice
+        seen["voice"] = d.session.state.value
+        await asyncio.sleep(0.4)
+        seen["voice_done"] = d.session.state.value
+        await out.write(np.zeros(1000, dtype=np.float32))
+        await out.stop()  # interrupted
+        seen["interrupted"] = d.session.state.value
+        done.set()
+        await asyncio.Future()
+
+    async def check_access(agent_id, key_env):
+        return None
+
+    monkeypatch.setattr(elevenlabs, "run_call", run_call)
+    monkeypatch.setattr(elevenlabs, "check_access", check_access)
+    monkeypatch.setattr(d.session.registry, "call", registry_call)
+    monkeypatch.setattr("omi.daemon.is_user_client", lambda _: True)
+    d.cfg.elevenlabs.agent_id = "agent_fixture"
+    d.call_mic = FakeAudioIn
+    await d.ready.wait()
+    assert (await call(d, {"cmd": "call_start"}))[-1]["ok"]
+    await asyncio.wait_for(done.wait(), 3)
+    assert seen == {"open": "listening", "asked": "thinking", "tool": "acting", "after_tool": "thinking",
+                    "voice": "speaking", "voice_done": "listening", "interrupted": "listening"}
+    assert (await call(d, {"cmd": "stop"}))[-1]["ok"]
+    assert d.session.state.value == "idle"
