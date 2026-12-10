@@ -76,7 +76,7 @@ def test_install_writes_widget_unit_and_one_keys_block(home):
     assert (f'o.bind_hold("SUPER + ALT + V", "Omi: talk (hold)", "{OMI} ptt start", '
             f'"Omi: send", "{OMI} ptt stop")') in keys
     assert f'o.bind("SUPER + ALT + ESCAPE", "Omi: stop", "{OMI} stop")' in keys
-    assert 'o.bind("SUPER + ALT + O", "Omi panel", "omarchy-shell omi toggle")' in keys
+    assert 'o.bind("SUPER + ALT + I", "Omi panel", "omarchy-shell omi toggle")' in keys
     assert '"ESCAPE"' not in keys and "F10" not in keys
     assert "@OMI@" not in keys
 

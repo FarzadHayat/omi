@@ -38,7 +38,7 @@ A local-first voice assistant and animated on-screen companion for Omarchy & Hyp
 | Shortcut | Action |
 | --- | --- |
 | `Super + Alt + V` (hold) | Push-to-talk with Omi (hold to speak, release to send) |
-| `Super + Alt + O` | Toggle the Omi panel in the Omarchy bar |
+| `Super + Alt + I` | Toggle the Omi panel in the Omarchy bar |
 | `Super + Alt + Escape` | Stop speaking / cancel current turn or job |
 
 ## Requirements
