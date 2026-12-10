@@ -63,7 +63,7 @@ MascotCanvas {
   Timer {
     interval: 500
     repeat: true
-    running: look.m.animate && !look.tiny && (look.phase === "listening" || look.phase === "confirming")
+    running: look.m.animate && (look.phase === "listening" || (!look.tiny && look.phase === "confirming"))
     onTriggered: look.caret = !look.caret
     onRunningChanged: look.caret = true
   }
@@ -182,6 +182,7 @@ MascotCanvas {
       Item {
         id: face
         width: 100; height: 100
+        y: -look.m.bodyLift * 0.5
         visible: look.power > 0.02
         opacity: Math.min(1, look.power * 1.6)
         transform: Scale {
@@ -223,11 +224,15 @@ MascotCanvas {
 
         // listening: a blinking block cursor waiting for input.
         Item {
-          visible: !look.tiny && look.phase === "listening"
+          visible: look.phase === "listening"
           opacity: look.caret ? 1 : 0
           width: 100; height: 100
-          MascotSoft { cx: 50; cy: 49.5; rx: 6; ry: 6; color: look.phosphor; strength: 0.35 }
-          Rectangle { x: 47.5; y: 46; width: 5; height: 7; radius: 0.6; color: look.phosphor }
+          MascotSoft { visible: !look.tiny; cx: 50; cy: 49.5; rx: 6; ry: 6; color: look.phosphor; strength: 0.35 }
+          Rectangle {
+            x: 50 - width / 2; y: look.tiny ? 53 : 46
+            width: look.tiny ? 8 : 5; height: 7; radius: 0.6
+            color: look.phosphor
+          }
         }
 
         // thinking: three dots typing out.
@@ -254,19 +259,20 @@ MascotCanvas {
 
         // speaking: voice bars.
         Item {
-          visible: !look.tiny && look.phase === "speaking"
+          visible: look.phase === "speaking"
           width: 100; height: 100
-          MascotSoft { cx: 50; cy: 50; rx: 9; ry: 6; color: look.phosphor; strength: 0.3 }
+          MascotSoft { visible: !look.tiny; cx: 50; cy: 50; rx: 9; ry: 6; color: look.phosphor; strength: 0.3 }
           Repeater {
             model: [7, 13, 9]
             Rectangle {
               required property var modelData
               required property int index
               readonly property real k: index === 1 ? look.m.speakPulse : 1.3 - look.m.speakPulse
-              readonly property real bh: modelData * 0.6 * (0.35 + 0.95 * k)
-              x: 50 + (index - 1) * 4.4 - 1.375
-              y: 50 - bh / 2
-              width: 2.75; height: bh; radius: 1.375
+              x: 50 + (index - 1) * (look.tiny ? 9 : 4.4) - width / 2
+              y: (look.tiny ? 56 : 50) - height / 2
+              width: look.tiny ? 5 : 2.75
+              height: modelData * (look.tiny ? 1 : 0.6) * (0.35 + 0.95 * k)
+              radius: width / 2
               antialiasing: true
               color: look.phosphor
             }

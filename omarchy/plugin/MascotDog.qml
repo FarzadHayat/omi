@@ -112,7 +112,7 @@ MascotCanvas {
   Item {
     id: dog
     width: 100; height: 100
-    y: (look.phase === "listening" || look.phase === "thinking" || look.phase === "speaking" ? -3.5 * look.m.bob : 0) - 5 * look.hop
+    y: -look.m.bodyLift - 5 * look.hop
     readonly property real breathe: look.phase === "idle" || look.off ? 1 + 0.018 * look.m.breath : 1
     transform: Scale { origin.x: 50; origin.y: 50; xScale: dog.breathe; yScale: dog.breathe }
 

@@ -35,7 +35,9 @@ MascotCanvas {
 
   Item {
     width: 100; height: 100
-    y: -3.5 * look.m.bob
+    y: -look.m.bodyLift
+    rotation: look.m.phase === "thinking" ? 9 * look.m.thinkGlanceX : 0
+    scale: look.m.phase === "idle" ? 1 + 0.035 * look.m.breath : 1
 
     Rectangle {
       x: 6; y: 8; width: 88; height: 84
@@ -79,27 +81,52 @@ MascotCanvas {
 
     MascotEyes {
       m: look.m
-      cy: look.m.compact ? 50 : (look.m.phase === "speaking" ? 44 : 47)
+      cy: look.m.phase === "speaking" ? 44 : look.m.compact ? 50 : 47
       w: look.m.compact ? 11 : 9
       h: look.m.compact ? 22 : 20
     }
 
     Row {
-      visible: !look.m.compact && look.m.phase === "speaking"
+      visible: look.m.phase === "speaking"
       x: 50 - width / 2
       y: 68 - 7
       height: 14
-      spacing: 3
+      spacing: look.m.compact ? 4 : 3
       Repeater {
         model: [0.55, 1.0, 0.7]
         Rectangle {
           required property var modelData
           required property int index
           anchors.verticalCenter: parent.verticalCenter
-          width: 5
+          width: look.m.compact ? 6 : 5
           height: 4 + 10 * modelData * (index === 1 ? look.m.speakPulse : 1.3 - look.m.speakPulse)
           radius: 2.5
           color: look.m.accent
+        }
+      }
+    }
+
+    Rectangle {
+      id: workTrack
+      visible: look.m.phase === "acting"
+      x: 32; y: 66; width: 36; height: look.m.compact ? 6 : 4
+      radius: height / 2
+      color: look.m.mix(look.m.solidBackground, look.m.accent, 0.3)
+
+      Rectangle {
+        id: scan
+        x: (workTrack.width - width) / 2
+        width: 13; height: workTrack.height
+        radius: workTrack.radius
+        color: look.m.accent
+
+        SequentialAnimation on x {
+          running: workTrack.visible && look.m.animate
+          loops: Animation.Infinite
+          onStopped: scan.x = (workTrack.width - scan.width) / 2
+          NumberAnimation { to: workTrack.width - scan.width; duration: 440; easing.type: Easing.InOutSine }
+          NumberAnimation { to: 0; duration: 640; easing.type: Easing.InOutSine }
+          NumberAnimation { to: (workTrack.width - scan.width) / 2; duration: 320; easing.type: Easing.OutSine }
         }
       }
     }

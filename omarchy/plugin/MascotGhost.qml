@@ -18,6 +18,7 @@ MascotCanvas {
   SequentialAnimation on hover {
     running: look.m.animate && !look.m.compact && !look.off
     loops: Animation.Infinite
+    onStopped: look.hover = 0
     NumberAnimation { from: 0; to: 1; duration: 1300; easing.type: Easing.InOutSine }
     NumberAnimation { from: 1; to: 0; duration: 1300; easing.type: Easing.InOutSine }
   }
@@ -26,6 +27,7 @@ MascotCanvas {
     from: 0; to: Math.PI * 2
     duration: look.phase === "speaking" || look.phase === "acting" ? 650 : 1500
     loops: Animation.Infinite
+    onStopped: look.wave = 0
   }
   SequentialAnimation on arm {
     running: look.m.animate && !look.m.compact && (look.phase === "idle" || look.phase === "speaking")
@@ -49,7 +51,7 @@ MascotCanvas {
   Item {
     id: ghost
     width: 100; height: 100
-    y: -5 * look.hover
+    y: -5 * look.hover - look.m.bodyLift
 
     Item {
       id: sheet

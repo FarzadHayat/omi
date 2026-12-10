@@ -73,7 +73,7 @@ MascotCanvas {
   Item {
     id: floater
     width: 100; height: 100
-    y: -3.5 * look.m.bob
+    y: -look.m.bodyLift
     transformOrigin: Item.Center
     scale: 1 + 0.018 * (look.phase === "idle" || look.off ? look.m.breath : 0)
 

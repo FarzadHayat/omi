@@ -43,8 +43,8 @@ MascotCanvas {
   Behavior on dilate { NumberAnimation { duration: look.m.animate ? 260 : 0; easing.type: Easing.OutCubic } }
   property real pupilX: m.gazeX * 3.4
   property real pupilY: m.gazeY * 1.4
-  Behavior on pupilX { enabled: look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-  Behavior on pupilY { enabled: look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+  Behavior on pupilX { enabled: look.m.animate && look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+  Behavior on pupilY { enabled: look.m.animate && look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
   property real tail: 0      // degrees, swishes up
   property real whisk: 0     // degrees, a twitch now and then
@@ -139,7 +139,7 @@ MascotCanvas {
   Item {
     id: cat
     width: 100; height: 100
-    y: (look.phase === "listening" || look.phase === "thinking" || look.phase === "speaking" ? -3.5 * look.m.bob : 0) + look.lift
+    y: look.lift - look.m.bodyLift
     readonly property real breathe: look.phase === "idle" || look.off ? 1 + 0.018 * look.m.breath : 1
     transform: Scale { origin.x: 50; origin.y: 95; xScale: look.popX * cat.breathe; yScale: look.popY * cat.breathe }
 

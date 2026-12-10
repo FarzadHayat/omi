@@ -81,7 +81,7 @@ MascotCanvas {
   Item {
     id: floater
     width: 100; height: 100
-    y: -3.5 * look.m.bob + look.hopY + 4 * look.droop
+    y: look.hopY + 4 * look.droop - look.m.bodyLift
     transformOrigin: Item.Center
     rotation: look.hopRot + look.shake + 5 * look.droop
 

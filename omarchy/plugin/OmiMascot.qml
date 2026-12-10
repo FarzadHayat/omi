@@ -34,7 +34,7 @@ Item {
   readonly property var personas: ["omi", "owl", "terminal", "butler", "sticky", "cat", "ghost", "dog"]
   readonly property string look: personas.indexOf(persona) >= 0 ? persona : "omi"
 
-  readonly property bool animate: !Style.reduceMotion
+  readonly property bool animate: visible && !Style.reduceMotion
   readonly property bool compact: size < 28  // bar size: drop fine detail, thicken lines
   // Theme surfaces can be translucent (Liquid Glass); faces and visors stay opaque.
   readonly property color solidBackground: Qt.rgba(background.r, background.g, background.b, 1.0)
@@ -45,7 +45,14 @@ Item {
   property real thinkGlanceY: 0.0
   property real speakPulse: 0.35      // 0.25..1, follows a talking rhythm while speaking
   property real breath: 0.0           // 0..1..0 slow idle breathing, every look may use it
-  property real bob: 0.0              // 0..1..0 hover rhythm while listening/thinking/speaking
+  property real posture: phase === "listening" ? 1 : phase === "confirming" ? -0.6 : 0
+  Behavior on posture {
+    NumberAnimation { duration: root.animate ? Style.duration(240) : 0; easing.type: Easing.OutBack }
+  }
+
+  // Perk up as the mic opens, nod along with speech, and lean back for a question.
+  readonly property real bodyLift: animate ? (compact ? 0.5 : 1) * (5.5 * posture +
+    (phase === "speaking" ? 9 * (speakPulse - 0.25) : 0)) : 0
 
   readonly property real gazeX: phase === "thinking" ? thinkGlanceX : Math.max(-1, Math.min(1, lookX))
   readonly property real gazeY: phase === "thinking" ? thinkGlanceY : Math.max(-1, Math.min(1, lookY))
@@ -84,6 +91,7 @@ Item {
 
   SequentialAnimation {
     id: blinkAnim
+    onStopped: root.blinkFactor = 1
     NumberAnimation { target: root; property: "blinkFactor"; to: 0.08; duration: Style.duration(75); easing.type: Easing.OutCubic }
     NumberAnimation { target: root; property: "blinkFactor"; to: 1.0; duration: Style.duration(120); easing.type: Easing.OutCubic }
   }
@@ -124,17 +132,13 @@ Item {
   SequentialAnimation {
     running: root.animate && !root.compact
     loops: Animation.Infinite
+    onStopped: root.breath = 0
     NumberAnimation { target: root; property: "breath"; from: 0; to: 1; duration: 2100; easing.type: Easing.InOutSine }
     NumberAnimation { target: root; property: "breath"; from: 1; to: 0; duration: 2100; easing.type: Easing.InOutSine }
   }
 
-  SequentialAnimation {
-    running: root.animate && !root.compact
-             && (root.phase === "listening" || root.phase === "thinking" || root.phase === "speaking")
-    loops: Animation.Infinite
-    onStopped: root.bob = 0
-    NumberAnimation { target: root; property: "bob"; from: 0; to: 1; duration: 700; easing.type: Easing.InOutSine }
-    NumberAnimation { target: root; property: "bob"; from: 1; to: 0; duration: 700; easing.type: Easing.InOutSine }
+  onAnimateChanged: {
+    if (!animate) blinkAnim.stop()
   }
 
   Loader {

@@ -62,7 +62,7 @@ MascotCanvas {
     PauseAnimation { duration: 540 }
     NumberAnimation { to: 0; duration: 600; easing.type: Easing.InOutSine }
   }
-  NumberAnimation { id: settleTilt; target: look; property: "thinkTilt"; to: 0; duration: 300; easing.type: Easing.OutCubic }
+  NumberAnimation { id: settleTilt; target: look; property: "thinkTilt"; to: 0; duration: look.m.animate ? 300 : 0; easing.type: Easing.OutCubic }
 
   SequentialAnimation on wing {
     running: look.m.animate && !look.tiny && look.phase === "acting"
@@ -71,7 +71,7 @@ MascotCanvas {
     NumberAnimation { to: 1; duration: 220; easing.type: Easing.InOutSine }
     NumberAnimation { to: 0; duration: 220; easing.type: Easing.InOutSine }
   }
-  NumberAnimation { id: settleWing; target: look; property: "wing"; to: 0; duration: 200; easing.type: Easing.OutCubic }
+  NumberAnimation { id: settleWing; target: look; property: "wing"; to: 0; duration: look.m.animate ? 200 : 0; easing.type: Easing.OutCubic }
 
   SequentialAnimation on twitch {
     running: look.m.animate && !look.tiny && look.phase === "idle"
@@ -98,15 +98,15 @@ MascotCanvas {
 
   MascotSoft {
     visible: !look.tiny
-    cx: 50; cy: 95; rx: 24 - look.m.bob * 3; ry: 3.6
+    cx: 50; cy: 95; rx: 24 - look.m.bodyLift * 0.5; ry: 3.6
     color: "black"
-    strength: 0.34 - look.m.bob * 0.1
+    strength: 0.34 - look.m.bodyLift * 0.015
   }
 
   Item {
     id: owlBody
     width: 100; height: 100
-    y: -3.5 * look.m.bob
+    y: -look.m.bodyLift
     transform: Scale {
       origin.x: 50; origin.y: 92
       xScale: 1 + 0.012 * look.m.breath
@@ -349,8 +349,8 @@ MascotCanvas {
           Item {
             x: eye.px; y: eye.py
             width: 100; height: 100
-            Behavior on x { enabled: look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-            Behavior on y { enabled: look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on x { enabled: look.m.animate && look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on y { enabled: look.m.animate && look.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
             Rectangle {
               x: eye.ex - eye.pr; y: 40 - eye.pr
               width: eye.pr * 2; height: width; radius: width / 2

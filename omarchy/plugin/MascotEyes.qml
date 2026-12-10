@@ -25,8 +25,8 @@ Item {
   height: 100
   x: m.gazeX * rangeX
   y: m.gazeY * rangeY
-  Behavior on x { enabled: eyes.m.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-  Behavior on y { enabled: eyes.m.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+  Behavior on x { enabled: eyes.m.animate && eyes.m.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+  Behavior on y { enabled: eyes.m.animate && eyes.m.phase !== "thinking"; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
   readonly property bool arcs: phase === "speaking" || phase === "offline"
   readonly property int dur: m.animate ? 170 : 0
