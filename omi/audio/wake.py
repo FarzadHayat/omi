@@ -80,16 +80,22 @@ LOOK_ONSET_CHUNKS = 6
 LOOK_PREROLL_CHUNKS = 40
 LOOK_KEEP_RATIO = 0.5  # face away for more of the request than this and it was not for Omi
 
-_GOODBYE_RE = re.compile(
-    r"^(?:(?:ok(?:ay)?|alright|all right|thanks?|thank you)(?:\s+omi)?\s+)*"
-    r"(?:good\s*bye|bye(?:\s+bye)?|see\s+(?:ya|you)(?:\s+later)?|"
-    r"talk\s+(?:to\s+you\s+)?later|catch\s+you\s+later|"
-    r"that(?:'s| is)\s+(?:all|it)(?:\s+for\s+now)?|"
-    r"(?:i(?:'m| am)|we(?:'re| are))\s+(?:done|good|all\s+set)|"
-    r"all\s+(?:done|good)|nothing\s+else|"
-    r"end\s+(?:the\s+)?call|hang\s+up|stop\s+listening|go\s+to\s+sleep|dismiss|"
+_GOODBYE_LEAD = r"(?:ok(?:ay)?|alright|all right|thanks?|thank you|no|nope|nah|cool|great|perfect|awesome|hey|yeah)"
+_GOODBYE_CORE = (
+    r"(?:good\s*bye|bye(?:\s+bye)?|good\s*night|night\s+night|cya|later|peace(?:\s+out)?|"
+    r"see\s+(?:ya|you)(?:\s+(?:later|soon|tomorrow))?|"
+    r"talk\s+(?:to\s+you\s+)?(?:later|soon|tomorrow)|catch\s+you\s+later|"
+    r"that'?(?:s| is)\s+(?:all|it|everything)|that'?ll\s+be\s+all|no\s+thanks|"
+    r"(?:i'?m|i am|we'?re|we are)\s+(?:done|good|all\s+set|finished)(?:\s+here)?|"
+    r"all\s+(?:done|good|set)|nothing\s+else|"
+    r"end\s+(?:the\s+)?(?:call|conversation|chat)|hang\s+up|stop\s+listening|go\s+to\s+sleep|dismiss|"
     r"stop|stop\s+talking|never\s*mind|cancel|be\s+quiet|shut\s+up)"
-    r"(?:\s+(?:omi|please|thanks|thank\s+you|now|for\s+now))*$",
+)
+_GOODBYE_TAIL = r"(?:omi|please|thanks|thank\s+you|now|for\s+now|for\s+today|then|man|buddy)"
+# "goodbye", "okay thanks omi, that's all, bye", "thats it for now": goodbye phrases only,
+# with polite words around them. Anything else ("say goodbye to Sam") is a real request.
+_GOODBYE_RE = re.compile(
+    rf"^(?:{_GOODBYE_LEAD}(?:\s+omi)?\s+)*{_GOODBYE_CORE}(?:\s+(?:{_GOODBYE_LEAD}\s+)*(?:{_GOODBYE_CORE}|{_GOODBYE_TAIL}))*$",
     re.I,
 )
 
@@ -105,7 +111,7 @@ def is_goodbye(text: str) -> bool:
     """True when a short spoken utterance ends an active hands-free conversation."""
     clean = re.sub(r"[^a-zA-Z0-9'\s]+", " ", text.replace("’", "'")).strip()
     clean = re.sub(r"\s+", " ", clean)
-    if not clean or len(clean.split()) > 7:
+    if not clean or len(clean.split()) > 10:
         return False
     return bool(_GOODBYE_RE.fullmatch(clean))
 
@@ -154,6 +160,7 @@ def should_continue_conversation(
     path: str | None = None,
     action_ms: float | None = None,
     cancelled: bool = False,
+    goodbye: bool = False,
 ) -> bool:
     """Decide whether Omi should keep the mic open after finishing a turn.
 
@@ -163,7 +170,7 @@ def should_continue_conversation(
       confirmations; keep listening for chats, explanations, troubleshooting, or
       whenever Omi asked a follow-up question.
     """
-    if cancelled or not user_text.strip() or is_goodbye(user_text):
+    if goodbye or cancelled or not user_text.strip() or is_goodbye(user_text):
         return False
     if mode == "single":
         return False
@@ -822,6 +829,7 @@ class WakeListener:
                             reply = getattr(res, "reply", "") if res is not None else ""
                             timing = getattr(res, "timing", None) or {} if res is not None else {}
                             cancelled = bool(getattr(res, "cancelled", False)) if res is not None else False
+                            goodbye = bool(getattr(res, "goodbye", False)) if res is not None else False
                             mode = effective_call_mode(self.cfg)
                             keep = should_continue_conversation(
                                 mode,
@@ -830,6 +838,7 @@ class WakeListener:
                                 path=timing.get("path"),
                                 action_ms=timing.get("action_ms"),
                                 cancelled=cancelled,
+                                goodbye=goodbye,
                             )
                             if not keep:
                                 await self._end_conversation(chime=False)

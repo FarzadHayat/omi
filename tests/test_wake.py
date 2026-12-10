@@ -80,14 +80,34 @@ async def test_session_plays_heard_and_acting_sfx(tmp_path):
         await session.close()
 
 
+@pytest.mark.asyncio
+async def test_routed_goodbye_marks_the_turn(tmp_path):
+    from omi import router
+
+    session = Session(
+        stt=FakeSTT(""), tts=FakeTTS(), brain=FakeBrain(lambda _: [(0.0, TurnDone())]),
+        registry=ToolRegistry(), router=router.route, out=CaptureOut(), state_dir=tmp_path,
+    )
+    await session.start()
+    try:
+        assert (await session.run_turn(text="goodbye", quiet=True)).goodbye
+        assert not (await session.run_turn(text="how are you", quiet=True)).goodbye
+    finally:
+        await session.close()
+
+
 def test_is_goodbye_and_router_goodbye():
     from omi import router
 
     for yes in ("goodbye", "Bye!", "see ya", "See you later.", "thanks omi, that's all",
-                "I'm done", "hang up", "stop listening", "go to sleep", "never mind"):
+                "I'm done", "hang up", "stop listening", "go to sleep", "never mind",
+                # Speech recognition often drops apostrophes or strings phrases together.
+                "thats all", "im done", "were done here", "Okay thanks Omi, that's all, bye.",
+                "no thats it", "good night omi", "alright bye then", "thank you goodbye", "see you tomorrow"):
         assert wake.is_goodbye(yes), yes
     for no in ("what does goodbye mean in French", "tell me a story", "open the browser",
-               "remind me to say goodbye to Sam at five", "hello there"):
+               "remind me to say goodbye to Sam at five", "hello there", "later today remind me to call mom",
+               "stop the music", "no open firefox", "thanks", "okay"):
         assert not wake.is_goodbye(no), no
     r = router.route("see ya")
     assert r is not None and r.tool == "goodbye"
@@ -109,6 +129,8 @@ def test_smart_call_mode_decides_per_turn():
     assert fn("auto", user_text="let's brainstorm app names", reply="Sure.", path="talker", action_ms=10.0)
     # Goodbyes always end even in continuous mode
     assert not fn("continuous", user_text="see ya", reply="See ya.", path="router")
+    # A goodbye the router caught ends the call even if the wording is new to is_goodbye
+    assert not fn("continuous", user_text="talk to you later pal", reply="See ya.", path="router", goodbye=True)
     assert fn("continuous", user_text="turn the volume up", reply="Volume 60.", path="router", action_ms=10.0)
     assert not fn("single", user_text="how are you", reply="Good! You?", path="talker")
 

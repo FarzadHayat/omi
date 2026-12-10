@@ -114,6 +114,7 @@ class TurnResult:
     timing: dict[str, Any]
     cancelled: bool = False
     error: str | None = None
+    goodbye: bool = False  # the user ended the conversation; hands-free listening stops
 
 
 _END = object()
@@ -239,6 +240,7 @@ class _Turn:
     task: asyncio.Task[TurnResult] | None = None
     speaker: _Speaker | None = None
     cancelled: bool = False
+    goodbye: bool = False
     trace: dict[str, Any] = field(default_factory=dict)
 
 
@@ -587,6 +589,7 @@ class Session:
                     self._sfx("heard", quiet)
                 if route is not None:
                     timing["path"] = "router"
+                    turn.goodbye = route.tool == "goodbye"
                     await self._run_route(turn, route, speaker, timing, ms)
                 else:
                     timing["path"] = "talker"
@@ -720,7 +723,9 @@ class Session:
             await self._set_state(State.IDLE, turn)
         self._last_activity = monotonic()
         self._after_idle()
-        return TurnResult(reply=reply, user_text=user_text, timing=timing, cancelled=turn.cancelled, error=error)
+        return TurnResult(
+            reply=reply, user_text=user_text, timing=timing, cancelled=turn.cancelled, error=error, goodbye=turn.goodbye,
+        )
 
     def _remember(self, user_text: str, reply: str) -> None:
         msgs = [{"role": "user", "content": user_text}]
