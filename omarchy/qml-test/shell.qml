@@ -1,4 +1,5 @@
 import QtQuick
+import QtTest
 import Quickshell
 import "plugin" as Omi
 
@@ -37,6 +38,8 @@ ShellRoot {
       bar: fakeBar
       width: 40
       height: 30
+
+      TestEvent { id: keys }
     }
   }
 
@@ -135,14 +138,33 @@ ShellRoot {
         var barMascot = shell.find(widget, "barMascot")
         shell.check("mascot look follows settings", barMascot.persona === "ghost" && barMascot.look === "ghost"
           && shell.find(widget.companion, "companionMascot").persona === "ghost", barMascot.persona)
-        widget.settingsOpen = true
+        widget.moveCursor(1)
+        shell.check("cursor reaches settings", widget.currentRow === "settings", widget.currentRow)
+        widget.activate(widget.currentRow)
+        var voiceTab = shell.find(widget, "settingsTab_voice")
+        var listeningTab = shell.find(widget, "settingsTab_listening")
+        var voice = shell.find(widget, "sttDropdown")
+        var listening = shell.find(widget, "callModeDropdown")
+        shell.check("settings open to Voice", voiceTab.activeFocus && voice.visible && !listening.visible)
+        keys.keyClick(Qt.Key_Tab, Qt.NoModifier, 0)
+        keys.keyClick(Qt.Key_Return, Qt.NoModifier, 0)
+        shell.check("Tab enters the selected section", voice.popupOpen)
+        keys.keyClick(Qt.Key_Escape, Qt.NoModifier, 0)
+        keys.keyClick(Qt.Key_Backtab, Qt.ShiftModifier, 0)
+        keys.keyClick(Qt.Key_Right, Qt.NoModifier, 0)
+        shell.check("arrow keys switch sections", listeningTab.activeFocus && listening.visible && !voice.visible)
+        shell.find(widget, "settingsTab_brain").clicked()
+        shell.check("click switches to Brain", shell.find(widget, "providerDropdown").visible && !listening.visible)
+        shell.find(widget, "settingsTab_worker").clicked()
+        shell.check("Worker shows background job settings", shell.find(widget, "workerDropdown").visible
+          && !shell.find(widget, "providerDropdown").visible)
+        shell.find(widget, "settingsTab_mascot").clicked()
         var catTile = shell.find(widget, "look_cat")
         if (catTile) catTile.clicked()
         shell.check("mascot picker switches the look", catTile !== null && h.mascotLook === "cat" && barMascot.look === "cat",
           [catTile !== null, h.mascotLook])
-        widget.settingsOpen = false
-        widget.moveCursor(1)
-        shell.check("cursor reaches settings", widget.currentRow === "settings", widget.currentRow)
+        shell.find(widget, "settingsButton").clicked()
+        shell.check("closing Settings restores the cursor", !widget.settingsOpen && widget.currentRow === "settings")
         h.receive(JSON.stringify({ event: "tune", active: true, title: "Step 2 of 3 · Talk to Omi",
           text: "Read this out loud:\n\"Hey Omi, check my day.\"", note: "", seconds: 10, total: 10 }))
         var card = shell.find(widget.companion, "omiBubble")

@@ -48,6 +48,7 @@ Panel {
   property int rowIndex: 0
   property bool cursorActive: false
   property bool settingsOpen: false
+  property string settingsSection: "voice"
   // Stop only shows while there is something to stop.
   readonly property bool busy: ["listening", "thinking", "speaking", "acting", "confirming"].indexOf(phase) >= 0
   readonly property var rows: (omi.confirm ? ["yes", "no"] : []).concat(
@@ -248,7 +249,17 @@ Panel {
     else if (id === "stop" && omi.callPhase !== "ending") omi.stop()
     else if (id === "wake") omi.toggleWake()
     else if (id === "look") omi.toggleLook()
-    else if (id === "settings") root.settingsOpen = !root.settingsOpen
+    else if (id === "settings") toggleSettings()
+  }
+
+  function toggleSettings() {
+    settingsOpen = !settingsOpen
+    if (settingsOpen) {
+      settingsTabs.select(settingsTabButtons.model.indexOf(settingsSection))
+    } else {
+      keyCatcher.forceActiveFocus()
+      setRowCursor("settings")
+    }
   }
 
   function focusInput() {
@@ -335,9 +346,7 @@ Panel {
     open: root.opened
     focusTarget: root.callActive || omi.confirm || !omi.connected ? keyCatcher : input
     contentWidth: panel.fittedContentWidth(Style.space(380))
-    // Settings grow into the screen's spare height so there is less to scroll.
-    contentHeight: panel.fittedContentHeight(column.implicitHeight,
-      root.settingsOpen ? Math.max(Style.space(620), Math.round(panel.availableCardHeight * 0.9)) : Style.space(620))
+    contentHeight: panel.fittedContentHeight(column.implicitHeight, Style.space(620))
 
     PanelKeyCatcher {
       id: keyCatcher
@@ -347,7 +356,15 @@ Panel {
       onMoveRequested: function(dx, dy) { if (dy !== 0) root.moveCursor(dy) }
       onActivateRequested: if (root.cursorActive) root.activate(root.currentRow)
       onCloseRequested: root.close()
-      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTabRequested: function(direction) {
+        if (!settingsCard.visible) {
+          root.switchPanel(direction)
+          return
+        }
+        var focused = keyCatcher.Window.activeFocusItem || keyCatcher
+        var next = focused.nextItemInFocusChain(direction > 0)
+        if (next) next.forceActiveFocus(direction > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+      }
       onTextKey: function(t) {
         var key = t.toLowerCase()
         if (key === "y" && omi.confirm) omi.answer(true)
@@ -702,61 +719,129 @@ Panel {
             foreground: root.settingsOpen ? Commons.Color.accent : root.dim
             fontFamily: root.fontFamily
             onHovered: function(on) { if (on) root.setRowCursor("settings") }
-            onClicked: root.settingsOpen = !root.settingsOpen
+            onClicked: root.toggleSettings()
             Accessible.role: Accessible.Button
             Accessible.name: strings.t("settings.title")
           }
         }
 
-        // ---- Collapsible Settings drawer (scrollable, persists to config.toml) -
+        // ---- Settings ------------------------------------------------------
         BorderSurface {
           id: settingsCard
           objectName: "settingsCard"
           visible: root.settingsOpen && omi.connected
           Layout.fillWidth: true
-          Layout.preferredHeight: Math.min(settingsCol.implicitHeight + Style.space(18),
-            Math.max(Style.space(340), Math.round(panel.availableCardHeight * 0.55)))
+          Layout.fillHeight: true
+          Layout.minimumHeight: settingsTabs.implicitHeight + Style.space(26)
+          Layout.preferredHeight: Layout.minimumHeight + settingsPage.implicitHeight
+          Layout.maximumHeight: Layout.preferredHeight
           implicitHeight: Layout.preferredHeight
           color: "transparent"
           borderSpec: Border.controlSpec("normal", root.dim, Commons.Color.popups.border)
           radius: Style.cornerRadius
 
+          Flow {
+            id: settingsTabs
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: Style.space(9)
+            spacing: Style.space(4)
+            Accessible.role: Accessible.PageTabList
+            Accessible.name: strings.t("settings.title")
+
+            function select(index) {
+              var tab = settingsTabButtons.itemAt(index)
+              if (!tab) return
+              root.settingsSection = tab.modelData
+              root.cursorActive = false
+              tab.forceActiveFocus()
+            }
+
+            Repeater {
+              id: settingsTabButtons
+              model: ["voice", "listening", "brain", "worker", "mascot"]
+
+              Button {
+                required property string modelData
+                required property int index
+                objectName: "settingsTab_" + modelData
+                text: strings.t("settings.section." + modelData)
+                width: Math.min(implicitWidth, settingsTabs.width)
+                fontFamily: root.fontFamily
+                fontSize: Style.font.bodySmall
+                horizontalPadding: Style.space(8)
+                verticalPadding: Style.space(7)
+                selected: root.settingsSection === modelData
+                foreground: selected ? root.foreground : root.dim
+                focusable: true
+                activeFocusOnTab: selected
+                onClicked: settingsTabs.select(index)
+                Keys.onLeftPressed: settingsTabs.select(index - 1)
+                Keys.onRightPressed: settingsTabs.select(index + 1)
+                Accessible.role: Accessible.PageTab
+                Accessible.name: text
+                Accessible.selectable: true
+                Accessible.selected: selected
+                Accessible.onPressAction: clicked()
+              }
+            }
+          }
+
           Flickable {
             id: settingsFlick
-            anchors.fill: parent
+            anchors.top: settingsTabs.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
             anchors.margins: Style.space(9)
+            anchors.topMargin: Style.space(8)
             clip: true
             contentWidth: width
-            contentHeight: settingsCol.implicitHeight
+            contentHeight: settingsPage.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { id: settingsScroll; policy: ScrollBar.AsNeeded }
 
+            Connections {
+              target: root
+              function onSettingsSectionChanged() {
+                settingsFlick.cancelFlick()
+                settingsFlick.contentY = 0
+              }
+            }
+
+            Connections {
+              target: settingsFlick.Window.window
+              function onActiveFocusItemChanged() {
+                if (settingsFlick.contentHeight <= settingsFlick.height) return
+                var focused = settingsFlick.Window.activeFocusItem
+                for (var item = focused; item; item = item.parent) {
+                  if (item !== settingsPage) continue
+                  var top = focused.mapToItem(settingsPage, 0, 0).y
+                  var bottom = top + focused.height
+                  if (top < settingsFlick.contentY)
+                    settingsFlick.contentY = top
+                  else if (bottom > settingsFlick.contentY + settingsFlick.height)
+                    settingsFlick.contentY = Math.min(top, bottom - settingsFlick.height)
+                  break
+                }
+              }
+            }
+
             ColumnLayout {
-              id: settingsCol
+              id: settingsPage
               // Leave a lane for the scrollbar so it never sits on top of the controls.
               width: settingsFlick.width
                 - (settingsFlick.contentHeight > settingsFlick.height ? settingsScroll.width + Style.space(6) : 0)
               spacing: Style.space(8)
 
-              // ---- Mascot: which look Omi wears -----------------------------
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("settings.mascot").toUpperCase()
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                font.letterSpacing: 0.8
-              }
-
-              // Live, animated tiles: each wakes up (listens) under the pointer or
-              // keyboard focus, so you see its character before picking it.
               Loader {
                 objectName: "lookPicker"
+                visible: root.settingsSection === "mascot"
                 Layout.fillWidth: true
-                active: root.settingsOpen
+                active: settingsCard.visible && visible
                 sourceComponent: GridLayout {
-                  columns: 4
+                  columns: Math.max(2, Math.min(4, Math.floor((width + columnSpacing) / Style.space(66))))
                   columnSpacing: Style.space(6)
                   rowSpacing: Style.space(6)
 
@@ -777,7 +862,7 @@ Panel {
                       Accessible.role: Accessible.RadioButton
                       Accessible.name: strings.t("look." + modelData)
                       Accessible.checked: chosen
-                      Accessible.description: strings.t("settings.mascot")
+                      Accessible.description: strings.t("settings.section.mascot")
 
                       background: Rectangle {
                         radius: Style.cornerRadius
@@ -816,530 +901,507 @@ Panel {
                 }
               }
 
-              PanelSeparator { Layout.fillWidth: true; foreground: root.foreground }
-
-              // ---- Brain: who answers, which model, and backups ------------
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("settings.brain").toUpperCase()
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                font.letterSpacing: 0.8
-              }
-
-              // A refused switch leaves the daemon on the old provider and model, so
-              // the dropdowns go back to what is really in use.
-              Connections {
-                target: omi
-                function onNoticeChanged() {
-                  if (omi.notice === "") return
-                  providerDropdown.value = providerDropdown.bound
-                  modelDropdown.value = modelDropdown.bound
-                  workerDropdown.value = workerDropdown.bound
-                  workerModelDropdown.value = workerModelDropdown.bound
-                }
-              }
-
-              Dropdown {
-                id: providerDropdown
-                objectName: "providerDropdown"
+              ColumnLayout {
+                visible: root.settingsSection === "brain"
                 Layout.fillWidth: true
-                label: strings.t("settings.provider")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: root.providerOptions
-                readonly property string bound: omi.talker
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) {
-                  root.customModel = false
-                  omi.setProvider(v)
-                }
-                Accessible.name: strings.t("settings.provider")
-              }
+                spacing: Style.space(8)
 
-              Dropdown {
-                id: modelDropdown
-                objectName: "modelDropdown"
-                Layout.fillWidth: true
-                label: strings.t("settings.model")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: root.modelOptions
-                readonly property string bound: root.customModel ? "__custom__" : omi.currentModel()
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) {
-                  if (v === "__custom__") {
-                    root.customModel = true
-                    Qt.callLater(function() { customModelField.forceActiveFocus() })
-                  } else {
-                    root.customModel = false
-                    omi.setModel(v)
+                // A refused switch leaves the daemon on the old provider and model, so
+                // the dropdowns go back to what is really in use.
+                Connections {
+                  target: omi
+                  function onNoticeChanged() {
+                    if (omi.notice === "") return
+                    providerDropdown.value = providerDropdown.bound
+                    modelDropdown.value = modelDropdown.bound
+                    workerDropdown.value = workerDropdown.bound
+                    workerModelDropdown.value = workerModelDropdown.bound
                   }
                 }
-                Accessible.name: strings.t("settings.model")
-              }
 
-              TextField {
-                id: customModelField
-                objectName: "customModelField"
-                visible: root.customModel
-                Layout.fillWidth: true
-                placeholderText: omi.localFiles ? strings.t("settings.custom_local") : strings.t("settings.custom_model")
-                foreground: root.foreground
-                font.family: root.fontFamily
-                Accessible.name: strings.t("settings.custom_model")
-                Keys.onPressed: function(event) {
-                  if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    if (text.trim() !== "") omi.setModel(text.trim())
-                    root.customModel = false
-                    text = ""
-                    event.accepted = true
-                  } else if (event.key === Qt.Key_Escape) {
-                    root.customModel = false
-                    text = ""
-                    event.accepted = true
-                  }
-                }
-              }
-
-              Text {
-                objectName: "fallbackNotice"
-                visible: text !== ""
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: root.fallbackNotice
-                color: root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("settings.backups")
-                color: Qt.darker(root.foreground, 1.4)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-
-              Repeater {
-                model: root.fallbackList
-                delegate: RowLayout {
-                  required property string modelData
-                  required property int index
+                Dropdown {
+                  id: providerDropdown
+                  objectName: "providerDropdown"
                   Layout.fillWidth: true
-                  spacing: Style.space(6)
+                  label: strings.t("settings.provider")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: root.providerOptions
+                  readonly property string bound: omi.talker
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) {
+                    root.customModel = false
+                    omi.setProvider(v)
+                  }
+                  Accessible.name: strings.t("settings.provider")
+                }
+
+                Dropdown {
+                  id: modelDropdown
+                  objectName: "modelDropdown"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.model")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: root.modelOptions
+                  readonly property string bound: root.customModel ? "__custom__" : omi.currentModel()
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) {
+                    if (v === "__custom__") {
+                      root.customModel = true
+                      Qt.callLater(function() { customModelField.forceActiveFocus() })
+                    } else {
+                      root.customModel = false
+                      omi.setModel(v)
+                    }
+                  }
+                  Accessible.name: strings.t("settings.model")
+                }
+
+                TextField {
+                  id: customModelField
+                  objectName: "customModelField"
+                  visible: root.customModel
+                  Layout.fillWidth: true
+                  placeholderText: omi.localFiles ? strings.t("settings.custom_local") : strings.t("settings.custom_model")
+                  foreground: root.foreground
+                  font.family: root.fontFamily
+                  Accessible.name: strings.t("settings.custom_model")
+                  Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                      if (text.trim() !== "") omi.setModel(text.trim())
+                      root.customModel = false
+                      text = ""
+                      event.accepted = true
+                    } else if (event.key === Qt.Key_Escape) {
+                      root.customModel = false
+                      text = ""
+                      event.accepted = true
+                    }
+                  }
+                }
+
+                Text {
+                  objectName: "fallbackNotice"
+                  visible: text !== ""
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.fallbackNotice
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: strings.t("settings.backups")
+                  color: Qt.darker(root.foreground, 1.4)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                Repeater {
+                  model: root.fallbackList
+                  delegate: RowLayout {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    spacing: Style.space(6)
+
+                    Text {
+                      Layout.fillWidth: true
+                      textFormat: Text.PlainText
+                      text: (index + 1) + ". " + root.entryLabel(modelData)
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      elide: Text.ElideRight
+                    }
+
+                    Button {
+                      text: "\u{f0156}"
+                      bordered: true
+                      focusable: true
+                      foreground: root.dim
+                      fontFamily: root.fontFamily
+                      onClicked: root.removeFallback(index)
+                      Accessible.role: Accessible.Button
+                      Accessible.name: strings.t("settings.remove_backup").arg(root.entryLabel(modelData))
+                    }
+                  }
+                }
+
+                Dropdown {
+                  objectName: "addBackupDropdown"
+                  visible: root.backupChoices.length > 0
+                  Layout.fillWidth: true
+                  showLabel: false
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: [{ value: "", label: strings.t("settings.add_backup") }].concat(root.backupChoices)
+                  value: ""
+                  onChanged: function(v) {
+                    if (v !== "") omi.setFallbacks(root.fallbackList.concat([v]))
+                    value = ""
+                  }
+                  Accessible.name: strings.t("settings.add_backup")
+                }
+              }
+
+              ColumnLayout {
+                visible: root.settingsSection === "worker"
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Dropdown {
+                  id: workerDropdown
+                  objectName: "workerDropdown"
+                  visible: root.workerOptions.length > 0
+                  Layout.fillWidth: true
+                  label: strings.t("settings.worker")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: root.workerOptions
+                  readonly property string bound: root.worker
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) {
+                    root.customWorkerBackup = false
+                    if (v !== root.worker) omi.setSetting("brain.worker", v)
+                  }
+                  Accessible.name: strings.t("settings.worker")
+                }
+
+                Dropdown {
+                  id: workerModelDropdown
+                  objectName: "workerModelDropdown"
+                  visible: root.worker !== "" && root.worker !== "off" && root.workerModelOptions.length > 0
+                  Layout.fillWidth: true
+                  label: strings.t("settings.worker_model")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: root.workerModelOptions
+                  readonly property string bound: root.workerModel
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== bound) omi.setSetting("brain.worker_model", v) }
+                  Accessible.name: strings.t("settings.worker_model")
+                }
+
+                Dropdown {
+                  objectName: "workerModeDropdown"
+                  visible: root.worker !== "" && root.worker !== "off"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.worker_mode")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: [{ value: "auto", label: strings.t("settings.worker_mode_auto") },
+                            { value: "unrestricted", label: strings.t("settings.worker_mode_unrestricted") }]
+                  readonly property string bound: (omi.brain && omi.brain.worker_mode) || "auto"
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== bound) omi.setSetting("brain.worker_mode", v) }
+                  Accessible.name: strings.t("settings.worker_mode")
+                }
+
+                Text {
+                  objectName: "workerFallbackNotice"
+                  visible: text !== ""
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  text: root.workerFallbackNotice
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  wrapMode: Text.WordWrap
+                }
+
+                Text {
+                  visible: root.worker !== "" && root.worker !== "off"
+                  textFormat: Text.PlainText
+                  text: strings.t("settings.backups")
+                  color: Qt.darker(root.foreground, 1.4)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                Repeater {
+                  model: root.worker !== "" && root.worker !== "off" ? root.workerFallbackList : []
+                  delegate: RowLayout {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    spacing: Style.space(6)
+
+                    Text {
+                      Layout.fillWidth: true
+                      textFormat: Text.PlainText
+                      text: (index + 1) + ". " + root.workerEntryLabel(modelData)
+                      color: root.foreground
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      elide: Text.ElideRight
+                    }
+
+                    Button {
+                      text: "\u{f0156}"
+                      bordered: true
+                      focusable: true
+                      foreground: root.dim
+                      fontFamily: root.fontFamily
+                      onClicked: root.removeWorkerFallback(index)
+                      Accessible.role: Accessible.Button
+                      Accessible.name: strings.t("settings.remove_backup").arg(root.workerEntryLabel(modelData))
+                    }
+                  }
+                }
+
+                Dropdown {
+                  objectName: "addWorkerBackupDropdown"
+                  visible: root.worker !== "" && root.worker !== "off" && root.workerBackupChoices.length > 0
+                  Layout.fillWidth: true
+                  showLabel: false
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: [{ value: "", label: strings.t("settings.add_backup") }].concat(root.workerBackupChoices)
+                  value: ""
+                  onChanged: function(v) {
+                    if (v === "__custom__") {
+                      root.customWorkerBackup = true
+                      Qt.callLater(function() { customWorkerBackupField.forceActiveFocus() })
+                    } else if (v !== "") {
+                      root.customWorkerBackup = false
+                      omi.setWorkerFallbacks(root.workerFallbackList.concat([v]))
+                    }
+                    value = ""
+                  }
+                  Accessible.name: strings.t("settings.add_backup")
+                }
+
+                TextField {
+                  id: customWorkerBackupField
+                  objectName: "customWorkerBackupField"
+                  visible: root.customWorkerBackup && root.worker !== "" && root.worker !== "off"
+                  Layout.fillWidth: true
+                  placeholderText: strings.t("settings.custom_backup")
+                  foreground: root.foreground
+                  font.family: root.fontFamily
+                  Accessible.name: strings.t("settings.custom_backup")
+                  Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                      if (text.trim() !== "") omi.setWorkerFallbacks(root.workerFallbackList.concat([text.trim()]))
+                      root.customWorkerBackup = false
+                      text = ""
+                      event.accepted = true
+                    } else if (event.key === Qt.Key_Escape) {
+                      root.customWorkerBackup = false
+                      text = ""
+                      event.accepted = true
+                    }
+                  }
+                }
+              }
+
+              ColumnLayout {
+                visible: root.settingsSection === "voice"
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Dropdown {
+                  objectName: "sttDropdown"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.stt")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: root.engineOptions(omi.sttEngines, omi.sttEngine)
+                  readonly property string bound: omi.sttEngine
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== omi.sttEngine) omi.setSetting("stt.engine", v) }
+                  Accessible.name: strings.t("settings.stt")
+                }
+
+                Dropdown {
+                  objectName: "ttsDropdown"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.tts")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: root.engineOptions(omi.ttsEngines, omi.ttsEngine)
+                  readonly property string bound: omi.ttsEngine
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== omi.ttsEngine) omi.setSetting("tts.engine", v) }
+                  Accessible.name: strings.t("settings.tts")
+                }
+
+                Dropdown {
+                  objectName: "voiceDropdown"
+                  visible: omi.voices && omi.voices.length > 0
+                  Layout.fillWidth: true
+                  label: strings.t("settings.voice")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: (omi.voices || []).map(function(v) { return { value: v, label: root.voiceLabel(v) } })
+                  readonly property string bound: omi.voice
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== omi.voice) omi.setSetting("tts.voice", v) }
+                  Accessible.name: strings.t("settings.voice")
+                }
+
+                Dropdown {
+                  objectName: "speedDropdown"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.speed")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: [0.9, 1.0, 1.15, 1.3].map(function(v) { return { value: String(v), label: root.speedLabel(v) } })
+                  readonly property string bound: String(Math.round(omi.ttsSpeed * 100) / 100)
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { omi.setSetting("tts.speed", v) }
+                  Accessible.name: strings.t("settings.speed")
+                }
+              }
+
+              ColumnLayout {
+                visible: root.settingsSection === "listening"
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                Dropdown {
+                  objectName: "callModeDropdown"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.call_mode")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: ["auto", "continuous", "single"].map(function(v) { return { value: v, label: root.callModeLabel(v) } })
+                  readonly property string bound: omi.wakeCallMode
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== omi.wakeCallMode) omi.setSetting("wake.call_mode", v) }
+                  Accessible.name: strings.t("settings.call_mode")
+                }
+
+                Dropdown {
+                  objectName: "sensitivityDropdown"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.sensitivity")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: ["low", "medium", "high"].map(function(v) { return { value: v, label: root.sensitivityLabel(v) } })
+                  readonly property string bound: omi.wakeSensitivity
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== omi.wakeSensitivity) omi.setSetting("wake.sensitivity", v) }
+                  Accessible.name: strings.t("settings.sensitivity")
+                }
+
+                // Look to talk: the webcam tells when you are talking to Omi
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
 
                   Text {
-                    Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: (index + 1) + ". " + root.entryLabel(modelData)
-                    color: root.foreground
+                    text: strings.t("settings.look")
+                    color: root.dim
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                    elide: Text.ElideRight
+                    font.pixelSize: Style.font.caption
                   }
+
+                  Item { Layout.fillWidth: true }
 
                   Button {
-                    text: "\u{f0156}"
+                    objectName: "lookTuneButton"
+                    text: omi.tuning ? strings.t("settings.tune_cancel") : strings.t("settings.tune")
                     bordered: true
-                    foreground: root.dim
+                    focusable: true
+                    foreground: omi.tuning ? Commons.Color.urgent : root.dim
                     fontFamily: root.fontFamily
-                    onClicked: root.removeFallback(index)
+                    onClicked: omi.tuning ? omi.cancelLookTune() : omi.openLookTune()
                     Accessible.role: Accessible.Button
-                    Accessible.name: strings.t("settings.remove_backup").arg(root.entryLabel(modelData))
+                    Accessible.name: omi.tuning ? strings.t("settings.tune_cancel_name") : strings.t("settings.tune_name")
                   }
                 }
-              }
 
-              Dropdown {
-                objectName: "addBackupDropdown"
-                visible: root.backupChoices.length > 0
-                Layout.fillWidth: true
-                showLabel: false
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: [{ value: "", label: strings.t("settings.add_backup") }].concat(root.backupChoices)
-                value: ""
-                onChanged: function(v) {
-                  if (v !== "") omi.setFallbacks(root.fallbackList.concat([v]))
-                  value = ""
-                }
-                Accessible.name: strings.t("settings.add_backup")
-              }
-
-              PanelSeparator { Layout.fillWidth: true; foreground: root.foreground }
-
-              // ---- Worker: who does long jobs in the background ------------
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("settings.worker_section").toUpperCase()
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                font.letterSpacing: 0.8
-              }
-
-              Dropdown {
-                id: workerDropdown
-                objectName: "workerDropdown"
-                visible: root.workerOptions.length > 0
-                Layout.fillWidth: true
-                label: strings.t("settings.worker")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: root.workerOptions
-                readonly property string bound: root.worker
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) {
-                  root.customWorkerBackup = false
-                  if (v !== root.worker) omi.setSetting("brain.worker", v)
-                }
-                Accessible.name: strings.t("settings.worker")
-              }
-
-              Dropdown {
-                id: workerModelDropdown
-                objectName: "workerModelDropdown"
-                visible: root.worker !== "" && root.worker !== "off" && root.workerModelOptions.length > 0
-                Layout.fillWidth: true
-                label: strings.t("settings.worker_model")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: root.workerModelOptions
-                readonly property string bound: root.workerModel
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== bound) omi.setSetting("brain.worker_model", v) }
-                Accessible.name: strings.t("settings.worker_model")
-              }
-
-              Dropdown {
-                objectName: "workerModeDropdown"
-                visible: root.worker !== "" && root.worker !== "off"
-                Layout.fillWidth: true
-                label: strings.t("settings.worker_mode")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: [{ value: "auto", label: strings.t("settings.worker_mode_auto") },
-                          { value: "unrestricted", label: strings.t("settings.worker_mode_unrestricted") }]
-                readonly property string bound: (omi.brain && omi.brain.worker_mode) || "auto"
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== bound) omi.setSetting("brain.worker_mode", v) }
-                Accessible.name: strings.t("settings.worker_mode")
-              }
-
-              Text {
-                objectName: "workerFallbackNotice"
-                visible: text !== ""
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                text: root.workerFallbackNotice
-                color: root.urgent
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                wrapMode: Text.WordWrap
-              }
-
-              Text {
-                visible: root.worker !== "" && root.worker !== "off"
-                textFormat: Text.PlainText
-                text: strings.t("settings.backups")
-                color: Qt.darker(root.foreground, 1.4)
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-
-              Repeater {
-                model: root.worker !== "" && root.worker !== "off" ? root.workerFallbackList : []
-                delegate: RowLayout {
-                  required property string modelData
-                  required property int index
+                // Only my voice: ignore people who did not save their voice
+                RowLayout {
                   Layout.fillWidth: true
-                  spacing: Style.space(6)
+                  spacing: Style.space(8)
 
                   Text {
-                    Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: (index + 1) + ". " + root.workerEntryLabel(modelData)
-                    color: root.foreground
+                    text: strings.t("settings.my_voice")
+                    color: root.dim
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
-                    elide: Text.ElideRight
+                    font.pixelSize: Style.font.caption
                   }
+
+                  Item { Layout.fillWidth: true }
 
                   Button {
-                    text: "\u{f0156}"
+                    objectName: "myVoiceButton"
+                    text: omi.onlyMyVoice ? strings.t("settings.on") : strings.t("settings.off")
                     bordered: true
-                    foreground: root.dim
+                    focusable: true
+                    foreground: omi.onlyMyVoice ? Commons.Color.accent : root.dim
                     fontFamily: root.fontFamily
-                    onClicked: root.removeWorkerFallback(index)
+                    onClicked: omi.toggleMyVoice()
                     Accessible.role: Accessible.Button
-                    Accessible.name: strings.t("settings.remove_backup").arg(root.workerEntryLabel(modelData))
+                    Accessible.name: strings.t("settings.my_voice") + ": " + text
                   }
                 }
-              }
 
-              Dropdown {
-                objectName: "addWorkerBackupDropdown"
-                visible: root.worker !== "" && root.worker !== "off" && root.workerBackupChoices.length > 0
-                Layout.fillWidth: true
-                showLabel: false
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: [{ value: "", label: strings.t("settings.add_backup") }].concat(root.workerBackupChoices)
-                value: ""
-                onChanged: function(v) {
-                  if (v === "__custom__") {
-                    root.customWorkerBackup = true
-                    Qt.callLater(function() { customWorkerBackupField.forceActiveFocus() })
-                  } else if (v !== "") {
-                    root.customWorkerBackup = false
-                    omi.setWorkerFallbacks(root.workerFallbackList.concat([v]))
+                // Which webcam watches, only worth asking with more than one
+                Dropdown {
+                  objectName: "cameraDropdown"
+                  visible: omi.cameras.length > 1
+                  Layout.fillWidth: true
+                  label: strings.t("settings.camera")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: [{ value: "", label: strings.t("settings.camera_auto") }].concat(
+                    omi.cameras.map(function(c) { return { value: c.id, label: c.name } }))
+                  readonly property string bound: omi.lookCamera
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { if (v !== omi.lookCamera) omi.setSetting("wake.camera", v === "" ? "auto" : v) }
+                  Accessible.name: strings.t("settings.camera")
+                }
+
+                // Cute sound effects toggle
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.sounds")
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
                   }
-                  value = ""
-                }
-                Accessible.name: strings.t("settings.add_backup")
-              }
 
-              TextField {
-                id: customWorkerBackupField
-                objectName: "customWorkerBackupField"
-                visible: root.customWorkerBackup && root.worker !== "" && root.worker !== "off"
-                Layout.fillWidth: true
-                placeholderText: strings.t("settings.custom_backup")
-                foreground: root.foreground
-                font.family: root.fontFamily
-                Accessible.name: strings.t("settings.custom_backup")
-                Keys.onPressed: function(event) {
-                  if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    if (text.trim() !== "") omi.setWorkerFallbacks(root.workerFallbackList.concat([text.trim()]))
-                    root.customWorkerBackup = false
-                    text = ""
-                    event.accepted = true
-                  } else if (event.key === Qt.Key_Escape) {
-                    root.customWorkerBackup = false
-                    text = ""
-                    event.accepted = true
+                  Item { Layout.fillWidth: true }
+
+                  Button {
+                    objectName: "soundsButton"
+                    text: omi.soundsEnabled ? strings.t("settings.on") : strings.t("settings.off")
+                    bordered: true
+                    focusable: true
+                    foreground: omi.soundsEnabled ? Commons.Color.accent : root.dim
+                    fontFamily: root.fontFamily
+                    onClicked: omi.toggleSounds()
+                    Accessible.role: Accessible.Button
+                    Accessible.name: strings.t("settings.sounds") + ": " + text
                   }
-                }
-              }
-
-              PanelSeparator { Layout.fillWidth: true; foreground: root.foreground }
-
-              // ---- Voice: hearing and speaking ------------------------------
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("settings.voice_section").toUpperCase()
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                font.letterSpacing: 0.8
-              }
-
-              Dropdown {
-                objectName: "sttDropdown"
-                Layout.fillWidth: true
-                label: strings.t("settings.stt")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: root.engineOptions(omi.sttEngines, omi.sttEngine)
-                readonly property string bound: omi.sttEngine
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== omi.sttEngine) omi.setSetting("stt.engine", v) }
-                Accessible.name: strings.t("settings.stt")
-              }
-
-              Dropdown {
-                objectName: "ttsDropdown"
-                Layout.fillWidth: true
-                label: strings.t("settings.tts")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: root.engineOptions(omi.ttsEngines, omi.ttsEngine)
-                readonly property string bound: omi.ttsEngine
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== omi.ttsEngine) omi.setSetting("tts.engine", v) }
-                Accessible.name: strings.t("settings.tts")
-              }
-
-              Dropdown {
-                objectName: "voiceDropdown"
-                visible: omi.voices && omi.voices.length > 0
-                Layout.fillWidth: true
-                label: strings.t("settings.voice")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: (omi.voices || []).map(function(v) { return { value: v, label: root.voiceLabel(v) } })
-                readonly property string bound: omi.voice
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== omi.voice) omi.setSetting("tts.voice", v) }
-                Accessible.name: strings.t("settings.voice")
-              }
-
-              Dropdown {
-                objectName: "speedDropdown"
-                Layout.fillWidth: true
-                label: strings.t("settings.speed")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: [0.9, 1.0, 1.15, 1.3].map(function(v) { return { value: String(v), label: root.speedLabel(v) } })
-                readonly property string bound: String(Math.round(omi.ttsSpeed * 100) / 100)
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { omi.setSetting("tts.speed", v) }
-                Accessible.name: strings.t("settings.speed")
-              }
-
-              PanelSeparator { Layout.fillWidth: true; foreground: root.foreground }
-
-              // ---- Listening ---------------------------------------------------
-              Text {
-                textFormat: Text.PlainText
-                text: strings.t("settings.listening").toUpperCase()
-                color: root.dim
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
-                font.bold: true
-                font.letterSpacing: 0.8
-              }
-
-              Dropdown {
-                objectName: "callModeDropdown"
-                Layout.fillWidth: true
-                label: strings.t("settings.call_mode")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: ["auto", "continuous", "single"].map(function(v) { return { value: v, label: root.callModeLabel(v) } })
-                readonly property string bound: omi.wakeCallMode
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== omi.wakeCallMode) omi.setSetting("wake.call_mode", v) }
-                Accessible.name: strings.t("settings.call_mode")
-              }
-
-              Dropdown {
-                objectName: "sensitivityDropdown"
-                Layout.fillWidth: true
-                label: strings.t("settings.sensitivity")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: ["low", "medium", "high"].map(function(v) { return { value: v, label: root.sensitivityLabel(v) } })
-                readonly property string bound: omi.wakeSensitivity
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== omi.wakeSensitivity) omi.setSetting("wake.sensitivity", v) }
-                Accessible.name: strings.t("settings.sensitivity")
-              }
-
-              // Look to talk: the webcam tells when you are talking to Omi
-              RowLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(8)
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("settings.look")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Button {
-                  objectName: "lookTuneButton"
-                  text: omi.tuning ? strings.t("settings.tune_cancel") : strings.t("settings.tune")
-                  bordered: true
-                  foreground: omi.tuning ? Commons.Color.urgent : root.dim
-                  fontFamily: root.fontFamily
-                  onClicked: omi.tuning ? omi.cancelLookTune() : omi.openLookTune()
-                  Accessible.role: Accessible.Button
-                  Accessible.name: omi.tuning ? strings.t("settings.tune_cancel_name") : strings.t("settings.tune_name")
-                }
-              }
-
-              // Only my voice: ignore people who did not save their voice
-              RowLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(8)
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("settings.my_voice")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Button {
-                  objectName: "myVoiceButton"
-                  text: omi.onlyMyVoice ? strings.t("settings.on") : strings.t("settings.off")
-                  bordered: true
-                  foreground: omi.onlyMyVoice ? Commons.Color.accent : root.dim
-                  fontFamily: root.fontFamily
-                  onClicked: omi.toggleMyVoice()
-                  Accessible.role: Accessible.Button
-                  Accessible.name: strings.t("settings.my_voice") + ": " + text
-                }
-              }
-
-              // Which webcam watches, only worth asking with more than one
-              Dropdown {
-                objectName: "cameraDropdown"
-                visible: omi.cameras.length > 1
-                Layout.fillWidth: true
-                label: strings.t("settings.camera")
-                fontFamily: root.fontFamily
-                background: root.dropdownBackground
-                options: [{ value: "", label: strings.t("settings.camera_auto") }].concat(
-                  omi.cameras.map(function(c) { return { value: c.id, label: c.name } }))
-                readonly property string bound: omi.lookCamera
-                value: bound
-                onBoundChanged: value = bound
-                onChanged: function(v) { if (v !== omi.lookCamera) omi.setSetting("wake.camera", v === "" ? "auto" : v) }
-                Accessible.name: strings.t("settings.camera")
-              }
-
-              // Cute sound effects toggle
-              RowLayout {
-                Layout.fillWidth: true
-                spacing: Style.space(8)
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: strings.t("settings.sounds")
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Button {
-                  objectName: "soundsButton"
-                  text: omi.soundsEnabled ? strings.t("settings.on") : strings.t("settings.off")
-                  bordered: true
-                  foreground: omi.soundsEnabled ? Commons.Color.accent : root.dim
-                  fontFamily: root.fontFamily
-                  onClicked: omi.toggleSounds()
-                  Accessible.role: Accessible.Button
-                  Accessible.name: strings.t("settings.sounds") + ": " + text
                 }
               }
             }
