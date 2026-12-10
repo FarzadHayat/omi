@@ -1213,6 +1213,32 @@ Panel {
                 spacing: Style.space(8)
 
                 Dropdown {
+                  objectName: "speedDropdown"
+                  Layout.fillWidth: true
+                  label: strings.t("settings.speed")
+                  fontFamily: root.fontFamily
+                  background: root.dropdownBackground
+                  options: [0.9, 1.0, 1.15, 1.3].map(function(v) { return { value: String(v), label: root.speedLabel(v) } })
+                  readonly property string bound: String(Math.round(omi.ttsSpeed * 100) / 100)
+                  value: bound
+                  onBoundChanged: value = bound
+                  onChanged: function(v) { omi.setSetting("tts.speed", v) }
+                  Accessible.name: strings.t("settings.speed")
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  Layout.topMargin: Style.space(4)
+                  textFormat: Text.PlainText
+                  text: strings.t("settings.outside_live_calls")
+                  color: Commons.Color.popups.text
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  wrapMode: Text.Wrap
+                }
+
+                Dropdown {
                   objectName: "sttDropdown"
                   Layout.fillWidth: true
                   label: strings.t("settings.stt")
@@ -1253,20 +1279,6 @@ Panel {
                   onBoundChanged: value = bound
                   onChanged: function(v) { if (v !== omi.voice) omi.setSetting("tts.voice", v) }
                   Accessible.name: strings.t("settings.voice")
-                }
-
-                Dropdown {
-                  objectName: "speedDropdown"
-                  Layout.fillWidth: true
-                  label: strings.t("settings.speed")
-                  fontFamily: root.fontFamily
-                  background: root.dropdownBackground
-                  options: [0.9, 1.0, 1.15, 1.3].map(function(v) { return { value: String(v), label: root.speedLabel(v) } })
-                  readonly property string bound: String(Math.round(omi.ttsSpeed * 100) / 100)
-                  value: bound
-                  onBoundChanged: value = bound
-                  onChanged: function(v) { omi.setSetting("tts.speed", v) }
-                  Accessible.name: strings.t("settings.speed")
                 }
               }
 

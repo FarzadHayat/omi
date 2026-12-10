@@ -33,6 +33,7 @@
   "stop.hint": "Super+Alt+Esc",
   "settings.button": "Settings",
   "settings.title": "Omi settings",
+  "settings.outside_live_calls": "Outside live calls",
   "settings.stt": "Hearing (speech to text)",
   "settings.tts": "Speaking (text to speech)",
   "settings.voice": "Voice",
