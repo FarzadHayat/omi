@@ -247,9 +247,57 @@ async def test_t3_open_goes_to_a_thread_through_the_desktop_link(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_t3_start_defaults_to_scratch_when_project_omitted(monkeypatch):
+async def test_t3_tools_accept_spoken_chat_titles_through_the_registry(tmp_path, monkeypatch):
+    project = tmp_path / "bne-tower"
+    monkeypatch.setattr(dev, "find_t3_binary", lambda: "/fake/t3")
+    monkeypatch.setattr(dev, "build_open_link", lambda url: [["gio", "open", url]])
+    monkeypatch.setattr(dev, "_focus_t3_window", lambda: True)
+    registry = ToolRegistry()
+    for tool in dev.tools():
+        registry.register(tool)
+
+    calls = []
+    named = {"threadId": "t-9", "title": "Fix Login: Café", "link": "https://app.t3.codes/threads/e/t-9"}
+    other = [{"threadId": f"other-{n}", "title": f"Other chat {n}"} for n in range(26)]
+    other += [{"threadId": "t-1", "title": "Dup Chat"}, {"threadId": "t-2", "title": "Dup-chat"}]
+
+    async def fake_run(argv, timeout=3.0):
+        calls.append(argv)
+        if argv[:3] == ["/fake/t3", "thread", "list"]:
+            return 0, json.dumps({"threads": [*other, named]}), ""
+        if argv[:3] == ["/fake/t3", "thread", "show"]:
+            return 0, json.dumps({"thread": named, "messages": [{"role": "assistant", "text": "Login works."}]}), ""
+        return 0, "{}", ""
+
+    monkeypatch.setattr(dev, "run", fake_run)
+    target = {"project": str(project), "thread": "fix login cafe\u0301"}
+    assert "Login works." in (await registry.call("t3_read", target)).text
+    assert calls[-2][-2:] == ["--project", str(project)]
+    assert calls[-1][-1] == "t-9"
+
+    sent = await registry.call("t3_send", {**target, "message": "Check the signup flow too."})
+    assert sent.ok and named["title"] in sent.text
+    assert calls[-1][-2:] == ["t-9", "Check the signup flow too."]
+
+    opened = await registry.call("t3_open", target)
+    assert opened.ok and calls[-1] == ["gio", "open", "t3code://threads/e/t-9"]
+
+    sent_to_link = await registry.call("t3_send", {"thread": named["link"] + "?from=share", "message": "Thanks."})
+    assert sent_to_link.ok and calls[-1][-2:] == ["t-9", "Thanks."]
+
+    calls.clear()
+    duplicate = await registry.call("t3_send", {**target, "thread": "dup chat", "message": "Go ahead."})
+    assert not duplicate.ok and "more than one" in duplicate.text.lower()
+    missing = await registry.call("t3_send", {**target, "thread": "missing", "message": "Go ahead."})
+    assert not missing.ok and "couldn't find" in missing.text
+    assert [argv[2] for argv in calls] == ["list", "list"]
+
+
+@pytest.mark.asyncio
+async def test_t3_start_defaults_to_scratch_when_project_omitted(tmp_path, monkeypatch):
     calls: list[list[str]] = []
     monkeypatch.setattr(dev, "find_t3_binary", lambda: "/fake/t3")
+    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
 
     async def fake_run(argv, timeout=20.0, stdin=None):
         calls.append(argv)

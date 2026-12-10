@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,7 @@ T3_RUNTIME = Path.home() / ".t3/runtime"
 # Where spoken project names ("bne tower") are looked up as folders.
 PROJECT_ROOTS = (Path.home() / "Work", Path.home() / "Projects", Path.home() / "src", Path.home())
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
-_THREAD_LINK = re.compile(r"(?:https://app\.t3\.codes/threads|t3code(?:-[a-z]+)?://threads)/([^/\s]+)/([^/\s?#]+)")
+_THREAD_LINK = re.compile(r"(?:https://app\.t3\.codes/threads|t3code(?:-[a-z]+)?://threads)/([^/\s]+)/([^/\s?#]+)(?:[?#]\S*)?")
 
 
 # --- backend discovery ---
@@ -416,10 +417,7 @@ def _require_t3() -> str | None:
     return find_t3_binary()
 
 
-async def t3_threads(project: str = "", limit: int = 8) -> ToolResult:
-    t3 = _require_t3()
-    if not t3:
-        return ToolResult(False, "T3 Code CLI is not installed on this machine.")
+async def _list_t3_threads(t3: str, project: str) -> ToolResult:
     rc, out, err = await run(build_t3_threads(t3, project), timeout=15.0)
     if rc != 0 and not project.strip():
         scratch = Path.home() / ".t3/scratch"
@@ -429,8 +427,20 @@ async def t3_threads(project: str = "", limit: int = 8) -> ToolResult:
         msg = (err or out).strip().splitlines()
         return ToolResult(False, f"Could not list T3 Code threads: {msg[0] if msg else 'exit ' + str(rc)}")
     data = _parse_json(out)
-    threads = data if isinstance(data, list) else (data.get("threads") if isinstance(data, dict) else [])
-    threads = threads or []
+    threads = data.get("threads") if isinstance(data, dict) else data
+    if not isinstance(threads, list):
+        return ToolResult(False, "I couldn't read the list of T3 Code threads.")
+    return ToolResult(True, "", {"threads": threads})
+
+
+async def t3_threads(project: str = "", limit: int = 8) -> ToolResult:
+    t3 = _require_t3()
+    if not t3:
+        return ToolResult(False, "T3 Code CLI is not installed on this machine.")
+    listed = await _list_t3_threads(t3, project)
+    if not listed.ok:
+        return listed
+    threads = listed.data["threads"]
     n = _clamp(limit, 1, 25)
     slim = [
         {
@@ -448,6 +458,36 @@ async def t3_threads(project: str = "", limit: int = 8) -> ToolResult:
         return ToolResult(True, "No T3 Code threads found.", {"threads": []})
     spoken = "; ".join(f"{t['title']} ({t['status']})" for t in slim[:5])
     return ToolResult(True, f"{len(threads)} T3 Code threads. Most recent: {spoken}.", {"threads": slim})
+
+
+def _spoken_title(title: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFC", title).casefold()))
+
+
+async def _resolve_t3_thread(t3: str, thread: str, project: str) -> ToolResult:
+    """Resolve a thread reference without guessing between matching titles."""
+    link = _THREAD_LINK.fullmatch(thread)
+    if link:
+        return ToolResult(True, "", {"id": link[2], "link": t3_app_link(thread)})
+    if not project or _UUID.fullmatch(thread):
+        return ToolResult(True, "", {"id": thread})
+
+    listed = await _list_t3_threads(t3, project)
+    if not listed.ok:
+        return listed
+    candidates = listed.data["threads"]
+    for candidate in candidates:
+        if thread == (candidate.get("threadId") or candidate.get("id")):
+            return ToolResult(True, "", {**candidate, "id": thread})
+
+    title = _spoken_title(thread)
+    matches = [candidate for candidate in candidates
+               if title and _spoken_title(candidate.get("title") or "") == title]
+    if len(matches) > 1:
+        return ToolResult(False, f"More than one chat in {project} has that title. Give me the chat link.")
+    if matches and (thread_id := matches[0].get("threadId") or matches[0].get("id")):
+        return ToolResult(True, "", {**matches[0], "id": thread_id})
+    return ToolResult(False, f"I couldn't find a chat called {thread} in {project}.")
 
 
 # --- tasks Omi handed to T3 Code: done, running, stuck, waiting or stopped -------------
@@ -569,13 +609,16 @@ async def t3_tasks(path: Path | None = None) -> ToolResult:
     return ToolResult(True, f"{n} task{'s' if n != 1 else ''} from today. {spoken}", {"tasks": found})
 
 
-async def t3_read(thread: str, messages: int = 5) -> ToolResult:
+async def t3_read(thread: str, messages: int = 5, project: str = "") -> ToolResult:
     t3 = _require_t3()
     if not t3:
         return ToolResult(False, "T3 Code CLI is not installed on this machine.")
     if not thread.strip():
-        return ToolResult(False, "Give a T3 Code thread ID or title.")
-    rc, out, err = await run(build_t3_read(t3, thread.strip(), messages), timeout=15.0)
+        return ToolResult(False, "Give me a T3 Code chat link or its title and project.")
+    target = await _resolve_t3_thread(t3, thread.strip(), project.strip())
+    if not target.ok:
+        return target
+    rc, out, err = await run(build_t3_read(t3, target.data["id"], messages), timeout=15.0)
     if rc != 0:
         msg = (err or out).strip().splitlines()
         return ToolResult(False, f"Could not read T3 Code thread: {msg[0] if msg else 'exit ' + str(rc)}")
@@ -615,18 +658,23 @@ async def t3_start(message: str, project: str = "", title: str = "") -> ToolResu
                       data if isinstance(data, dict) else {"raw": out})
 
 
-async def t3_send(thread: str, message: str) -> ToolResult:
+async def t3_send(thread: str, message: str, project: str = "") -> ToolResult:
     t3 = _require_t3()
     if not t3:
         return ToolResult(False, "T3 Code CLI is not installed on this machine.")
     if not thread.strip() or not message.strip():
-        return ToolResult(False, "Provide both a thread ID and a message.")
-    rc, out, err = await run(build_t3_send(t3, thread.strip(), message.strip()), timeout=20.0)
+        return ToolResult(False, "Give me the T3 Code chat and the message to send.")
+    target = await _resolve_t3_thread(t3, thread.strip(), project.strip())
+    if not target.ok:
+        return target
+    thread_id = target.data["id"]
+    rc, out, err = await run(build_t3_send(t3, thread_id, message.strip()), timeout=20.0)
     if rc != 0:
         msg = (err or out).strip().splitlines()
         return ToolResult(False, f"Could not message T3 Code thread: {msg[0] if msg else 'exit ' + str(rc)}")
     data = _parse_json(out)
-    return ToolResult(True, f"Sent your message to T3 Code thread {thread.strip()[:8]}.",
+    title = target.data.get("title")
+    return ToolResult(True, f"Sent your message to {title}." if title else "Sent your message to T3 Code.",
                       data if isinstance(data, dict) else {"raw": out})
 
 
@@ -661,7 +709,7 @@ async def _open_link(url: str) -> bool:
 
 
 async def t3_open(project: str = "", thread: str = "") -> ToolResult:
-    """Show T3 Code on screen: a thread (id or link) when given, else a project's newest
+    """Show T3 Code on screen: a thread when given, else a project's newest
     thread, else just the app. Threads open through the desktop deep link, which works
     even when `t3 app` cannot reach the desktop app."""
     project, thread = project.strip(), thread.strip()
@@ -682,13 +730,18 @@ async def t3_open(project: str = "", thread: str = "") -> ToolResult:
             msg = (err or out).strip().splitlines()
             return ToolResult(False, f"Could not open that project in T3 Code: {msg[0] if msg else 'no threads found'}")
         thread, title = threads[0]["link"] or threads[0]["id"], threads[0]["title"]
-    link, found_title = await _thread_link(t3, thread)
+        target = await _resolve_t3_thread(t3, thread, "")
+    else:
+        target = await _resolve_t3_thread(t3, thread, project)
+    if not target.ok:
+        return target
+    link, found_title = await _thread_link(t3, target.data.get("link") or target.data["id"])
     if not link:
         return ToolResult(False, "I couldn't find that T3 Code thread.")
     if not await _open_link(link):
         return ToolResult(False, "T3 Code didn't take the link. Is the desktop app installed?")
     _focus_t3_window()
-    name = title or found_title
+    name = title or target.data.get("title") or found_title
     return ToolResult(True, f"Opened {name} in T3 Code." if name else "Opened the thread in T3 Code.", {"link": link})
 
 
@@ -719,13 +772,13 @@ def tools() -> list[Tool]:
              "done (and what it did), still running, may be stuck, waiting for an answer, or stopped. "
              "Use when asked how tasks or jobs are going, or whether something finished.",
              _schema({}), "read", t3_tasks),
-        Tool("t3_read", "Read recent messages and status of a T3 Code thread by ID.",
-             _schema({"thread": s, "messages": i}, ["thread"]), "read", t3_read),
+        Tool("t3_read", "Read recent messages and status of a T3 Code chat. Use its link or ID, or pass its title and project.",
+             _schema({"thread": s, "project": s, "messages": i}, ["thread"]), "read", t3_read),
         Tool("t3_start", "Start a new T3 Code thread with a prompt (optional project name/path/ID; defaults to scratch).",
              _schema({"project": s, "message": s, "title": s}, ["message"]), "reversible", t3_start),
-        Tool("t3_send", "Send a follow-up message to an existing T3 Code thread.",
-             _schema({"thread": s, "message": s}, ["thread", "message"]), "reversible", t3_send),
-        Tool("t3_open", "Show T3 Code on screen. With `thread` (id or link) it goes straight to that thread; "
-             "with only `project` it opens that project's newest thread; with neither it just focuses the app.",
+        Tool("t3_send", "Send a follow-up to a T3 Code chat. Use its link or ID, or pass its title and project.",
+             _schema({"thread": s, "project": s, "message": s}, ["thread", "message"]), "reversible", t3_send),
+        Tool("t3_open", "Show a T3 Code chat by link, ID, or title and project. With only a project, open that project. "
+             "With no arguments, show T3 Code.",
              _schema({"project": s, "thread": s}), "reversible", t3_open),
     ]
