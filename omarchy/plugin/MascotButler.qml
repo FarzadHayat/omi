@@ -1,9 +1,9 @@
 import QtQuick
 import QtQuick.Shapes
 
-// Butler: an invisible gentleman. Only a top hat, a gold monocle on a fine chain, a
-// curly mustache and a bow tie float where a face would be. He tips his hat now and
-// then, lifts it to listen, bows as he sets to work, and pulls it over his eyes to sleep.
+// Butler: a gentleman with a top hat, a gold monocle on a fine chain, a curly
+// mustache and a bow tie. He tips his hat now and then, lifts it to listen,
+// bows as he sets to work, and pulls it over his eyes to sleep.
 MascotCanvas {
   id: look
   readonly property string phase: m.phase
@@ -85,13 +85,23 @@ MascotCanvas {
         Translate { y: 4 * look.bow }
       ]
 
-      // The faint ghost of a head the hat and mustache hang on.
-      MascotSoft {
-        visible: !look.m.compact
-        cx: 50; cy: 52; rx: 31; ry: 35
-        color: look.fg
-        strength: 0.085 + 0.02 * look.m.breath
-        core: 0.25
+      // The solid silhouette extends from under the hat to behind the bow tie.
+      Shape {
+        id: head
+        readonly property color solidForeground: look.m.alpha(look.fg, 1)
+        anchors.fill: parent
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+          strokeColor: look.m.mix(look.m.solidBackground, head.solidForeground, look.m.compact ? 0.55 : look.m.light ? 0.22 : 0.26)
+          strokeWidth: look.m.compact ? 4 : 1
+          fillGradient: RadialGradient {
+            centerX: 44; centerY: 42; centerRadius: 34
+            focalX: centerX; focalY: centerY
+            GradientStop { position: 0; color: look.m.mix(look.m.solidBackground, head.solidForeground, look.m.light ? 0.05 : 0.17) }
+            GradientStop { position: 1; color: look.m.mix(look.m.solidBackground, head.solidForeground, look.m.light ? 0.12 : 0.08) }
+          }
+          PathSvg { path: look.ellipse(50, 52, 30, 34) }
+        }
       }
 
       MascotEyes {
