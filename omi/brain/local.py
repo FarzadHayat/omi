@@ -37,6 +37,7 @@ LOCAL_SKIP = frozenset({"recall"})
 LOCAL_DESCRIPTIONS = {
     "remember": "Save a lasting fact, preference, or behavior correction (kind='feedback').",
     "forget": "Forget a saved fact.",
+    "omi_settings": "Read or change Omi's own settings (wake word, look to talk, voice, speed, brain). Empty value reads.",
     "delegate": "Start a long multi-step job on the computer (coding, editing files, web research). Never for a question you can answer yourself.",
 }
 # A device action whose result text already says what happened ("Opening Firefox.") is

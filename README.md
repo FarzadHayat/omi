@@ -85,7 +85,7 @@ Copy [`config.example.toml`](config.example.toml) to `~/.config/omi/config.toml`
 - Runtime socket: `$XDG_RUNTIME_DIR/omi/omi.sock`
 - State & backups: `~/.local/state/omi/`
 
-Live runtime tweaks:
+Live runtime tweaks (or just ask Omi: "stop listening for your name", "talk a bit faster", "switch to the local brain"; it saves the change, and turning off its own listening waits until it has finished replying):
 
 ```bash
 omi providers                  # see all supported AI providers & installed CLIs

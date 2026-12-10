@@ -347,6 +347,9 @@ async def build(cfg: Config) -> Daemon:
 
     registry.register(look_setup_tool(daemon.look_setup))
     registry.register(camera_tool(daemon))
+    from omi.settings_tool import settings_tool
+
+    registry.register(settings_tool(daemon))
     return daemon
 
 

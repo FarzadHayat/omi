@@ -116,10 +116,11 @@ def daemon_tools() -> list[Tool]:
 
     from omi.look_setup import camera_tool, look_setup_tool
 
+    from omi.settings_tool import settings_tool
     from omi.worker import worker_jobs_tool
 
     tools = [*memory_tools(NullMemory()), delegate_tool(None), look_setup_tool(None),  # type: ignore[arg-type]
-             camera_tool(None), worker_jobs_tool(None)]
+             camera_tool(None), worker_jobs_tool(None), settings_tool(None)]
     return [replace(t, fn=proxy(t.name)) for t in tools]
 
 
