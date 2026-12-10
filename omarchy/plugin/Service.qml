@@ -39,6 +39,7 @@ Item {
   property bool wakeConversational: true
   property string wakeSensitivity: "medium"
   property bool soundsEnabled: true
+  property string mascotLook: "omi" // the look picked in Settings (ui.mascot)
   property bool lookToTalk: false  // webcam: talk while facing the screen, no wake word
   property bool onlyMyVoice: false  // ignore voices nobody saved
   property string lookCamera: ""   // chosen webcam id; "" = the first one
@@ -158,6 +159,7 @@ Item {
       }
       if (Array.isArray(msg.cameras)) cameras = msg.cameras
       if (msg.audio && typeof msg.audio.sounds === "boolean") soundsEnabled = msg.audio.sounds
+      if (msg.ui && typeof msg.ui.mascot === "string" && msg.ui.mascot !== "") mascotLook = msg.ui.mascot
     } else if (ev === "confirm_request") {
       confirm = Model.confirmOf(msg)
     } else if (ev === undefined && msg.ok === true && typeof msg.state === "string") {
@@ -188,6 +190,7 @@ Item {
       }
       if (Array.isArray(msg.cameras)) cameras = msg.cameras
       if (msg.audio && typeof msg.audio.sounds === "boolean") soundsEnabled = msg.audio.sounds
+      if (msg.ui && typeof msg.ui.mascot === "string" && msg.ui.mascot !== "") mascotLook = msg.ui.mascot
       var errText = ""
       if (msg.errors && typeof msg.errors === "object") {
         var keys = Object.keys(msg.errors)
@@ -242,6 +245,12 @@ Item {
 
   function toggleCallMode() {
     return cycleCallMode()
+  }
+
+  function setMascotLook(name) {
+    if (name === mascotLook) return true
+    mascotLook = name  // show it at once; the daemon confirms with a settings event
+    return setSetting("ui.mascot", name)
   }
 
   function toggleSounds() {

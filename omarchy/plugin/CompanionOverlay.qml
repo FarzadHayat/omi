@@ -484,6 +484,7 @@ Item {
     OmiMascot {
       id: mascotAvatar
       objectName: "companionMascot"
+      persona: root.service ? root.service.mascotLook : "omi"
       x: overlay.mascotX
       y: overlay.mascotY
       opacity: overlay.contentRevealed ? 1 : 0

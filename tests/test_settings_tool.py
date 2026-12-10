@@ -58,6 +58,17 @@ async def test_changes_now_and_saves(daemon):
     assert not (await tool.fn(key="audio.sounds", value="loud")).ok
 
 
+async def test_changes_the_mascot_by_its_spoken_name(daemon):
+    tool = settings_tool.settings_tool(daemon)
+    res = await tool.fn(key="ui.mascot", value="Kitty")
+    assert res.ok and daemon.cfg.ui.mascot == "cat"
+    assert ("ui", "mascot", "cat", True) in daemon.saved
+    assert (await tool.fn(key="ui.mascot")).text.startswith("ui.mascot is cat")
+    bad = await tool.fn(key="ui.mascot", value="dragon")
+    assert not bad.ok and "omi, owl" in bad.text
+    assert daemon.cfg.ui.mascot == "cat"
+
+
 async def test_turning_off_listening_waits_for_the_reply(daemon):
     tool = settings_tool.settings_tool(daemon)
     daemon.session.state = State.SPEAKING

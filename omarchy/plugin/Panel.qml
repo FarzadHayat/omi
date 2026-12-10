@@ -310,6 +310,7 @@ Panel {
 
     OmiMascot {
       objectName: "barMascot"
+      persona: omi.mascotLook
       x: (button.width - width) / 2
       y: (button.height - height) / 2
       size: Math.max(18, Style.bar.iconSize > 0 ? Style.bar.iconSize : Style.font.icon)
@@ -368,6 +369,7 @@ Panel {
 
           OmiMascot {
             objectName: "panelMascot"
+            persona: omi.mascotLook
             size: Math.max(36, Style.font.display)
             phase: root.phase
             foreground: Commons.Color.popups.text
@@ -735,6 +737,86 @@ Panel {
               width: settingsFlick.width
                 - (settingsFlick.contentHeight > settingsFlick.height ? settingsScroll.width + Style.space(6) : 0)
               spacing: Style.space(8)
+
+              // ---- Mascot: which look Omi wears -----------------------------
+              Text {
+                textFormat: Text.PlainText
+                text: strings.t("settings.mascot").toUpperCase()
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                font.letterSpacing: 0.8
+              }
+
+              // Live, animated tiles: each wakes up (listens) under the pointer or
+              // keyboard focus, so you see its character before picking it.
+              Loader {
+                objectName: "lookPicker"
+                Layout.fillWidth: true
+                active: root.settingsOpen
+                sourceComponent: GridLayout {
+                  columns: 4
+                  columnSpacing: Style.space(6)
+                  rowSpacing: Style.space(6)
+
+                  Repeater {
+                    model: ["omi", "owl", "terminal", "butler", "sticky", "cat", "ghost", "dog"]
+                    AbstractButton {
+                      id: tile
+                      required property string modelData
+                      readonly property bool chosen: omi.mascotLook === modelData
+                      objectName: "look_" + modelData
+                      Layout.fillWidth: true
+                      Layout.preferredHeight: Style.space(78)
+                      focusPolicy: Qt.StrongFocus
+                      hoverEnabled: true
+                      checkable: false
+                      checked: chosen
+                      onClicked: omi.setMascotLook(modelData)
+                      Accessible.role: Accessible.RadioButton
+                      Accessible.name: strings.t("look." + modelData)
+                      Accessible.checked: chosen
+                      Accessible.description: strings.t("settings.mascot")
+
+                      background: Rectangle {
+                        radius: Style.cornerRadius
+                        color: tile.chosen ? Util.alpha(Commons.Color.accent, 0.14)
+                             : tile.hovered ? Util.alpha(root.foreground, 0.06) : "transparent"
+                        border.width: tile.chosen || tile.visualFocus ? 2 : 1
+                        border.color: tile.chosen || tile.visualFocus ? Commons.Color.accent : Util.alpha(root.foreground, 0.12)
+                      }
+
+                      contentItem: Item {
+                        OmiMascot {
+                          anchors.horizontalCenter: parent.horizontalCenter
+                          y: Style.space(6)
+                          size: Style.space(44)
+                          persona: tile.modelData
+                          phase: tile.hovered || tile.visualFocus ? "listening" : "idle"
+                          foreground: Commons.Color.popups.text
+                          accent: Commons.Color.accent
+                          urgent: root.urgent
+                          background: Commons.Color.background
+                        }
+                        Text {
+                          anchors.horizontalCenter: parent.horizontalCenter
+                          anchors.bottom: parent.bottom
+                          anchors.bottomMargin: Style.space(4)
+                          textFormat: Text.PlainText
+                          text: strings.t("look." + tile.modelData)
+                          color: tile.chosen ? Commons.Color.accent : root.dim
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          font.bold: tile.chosen
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              PanelSeparator { Layout.fillWidth: true; foreground: root.foreground }
 
               // ---- Brain: who answers, which model, and backups ------------
               Text {

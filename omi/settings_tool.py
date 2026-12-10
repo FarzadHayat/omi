@@ -45,6 +45,7 @@ SETTINGS: dict[str, Setting] = {
                               "auto, continuous, single"),
     "wake.sensitivity": Setting("how easily the wake word triggers", "low, medium, high"),
     "audio.sounds": Setting("chimes and sound effects", "on, off"),
+    "ui.mascot": Setting("how Omi looks on screen", "omi, owl, terminal, butler, sticky, cat, ghost, dog"),
     "tts.speed": Setting("speaking speed", "0.5 to 2.0, 1 is normal"),
     "tts.voice": Setting("speaking voice", "a voice name or ID of the current engine, or next or previous; read it to list them", after_turn=True),
     "tts.engine": Setting("text to speech engine", "kokoro, piper, openai, elevenlabs", after_turn=True),
@@ -70,6 +71,9 @@ def _normal(key: str, value: str) -> str:
         return "on" if low in ON else "off" if low in OFF else v
     if key == "wake.call_mode" and low == "smart":
         return "auto"
+    if key == "ui.mascot":
+        return {"original": "omi", "classic": "omi", "computer": "terminal", "note": "sticky",
+                "sticky note": "sticky", "kitty": "cat", "puppy": "dog"}.get(low, low)
     return v
 
 
@@ -107,6 +111,7 @@ def _current(daemon: Any) -> dict[str, str]:
         "wake.call_mode": daemon._call_mode(),
         "wake.sensitivity": sensitivity_label(c.wake.threshold),
         "audio.sounds": onoff(c.audio.sounds),
+        "ui.mascot": c.ui.mascot,
         "tts.speed": f"{c.tts.speed:g}",
         "tts.voice": daemon._active_voice(),
         "tts.engine": c.tts.engine,

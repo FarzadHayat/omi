@@ -1069,6 +1069,9 @@ class Daemon:
             "audio": {
                 "sounds": self.cfg.audio.sounds,
             },
+            "ui": {
+                "mascot": self.cfg.ui.mascot,
+            },
             "session_id": s.session_id,
             "timing": s.last_timing,
             "confirm": s.pending_confirm,
@@ -1148,6 +1151,9 @@ class Daemon:
             "cameras": self._cameras(),
             "audio": {
                 "sounds": self.cfg.audio.sounds,
+            },
+            "ui": {
+                "mascot": self.cfg.ui.mascot,
             },
         }
 
@@ -1235,6 +1241,14 @@ class Daemon:
             self._persist("tts", "speed", speed, save)
             await self.broadcast(self._settings_event())
             return {"ok": True, "key": key, "value": f"{speed:g}"}
+        if key == "ui.mascot":
+            mascot = str(value).strip().lower()
+            if mascot not in config.MASCOTS:
+                raise RequestError(f"ui.mascot expects one of: {', '.join(config.MASCOTS)}")
+            self.cfg.ui.mascot = mascot
+            self._persist("ui", "mascot", mascot, save)
+            await self.broadcast(self._settings_event())
+            return {"ok": True, "key": key, "value": mascot}
         if key == "audio.sounds":
             want = self._parse_bool(value, key)
             self.cfg.audio.sounds = want
@@ -1378,7 +1392,7 @@ class Daemon:
             await self.broadcast(self._settings_event())
             return {"ok": True, "key": key, "value": label}
         if key not in SETTABLE:
-            all_keys = (*SETTABLE, "tts.speed", "audio.sounds", "wake.enabled", "wake.look_to_talk", "wake.lip_check", "wake.only_my_voice", *LOOK_TUNING, "wake.camera", "brain.worker_mode",
+            all_keys = (*SETTABLE, "tts.speed", "audio.sounds", "ui.mascot", "wake.enabled", "wake.look_to_talk", "wake.lip_check", "wake.only_my_voice", *LOOK_TUNING, "wake.camera", "brain.worker_mode",
                         "wake.call_mode", "wake.conversational", "wake.sensitivity")
             raise RequestError(f"cannot set {key}; settable: {', '.join(all_keys)}")
         if not isinstance(value, str) or (

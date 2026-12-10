@@ -233,6 +233,16 @@ class ElevenLabsConfig:
     live_calls: bool = False
 
 
+# Looks for the on-screen companion. "omi" is the original squircle; the rest are
+# personas (omarchy/plugin/Mascot*.qml).
+MASCOTS = ("omi", "owl", "terminal", "butler", "sticky", "cat", "ghost", "dog")
+
+
+@dataclass
+class UiConfig:
+    mascot: str = "omi"  # one of MASCOTS
+
+
 @dataclass
 class Config:
     name: str = "Omi"  # what the assistant calls itself
@@ -247,6 +257,7 @@ class Config:
     brain: BrainConfig = field(default_factory=BrainConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     web: WebConfig = field(default_factory=WebConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
 
 
 def _merge(obj, data: dict) -> None:

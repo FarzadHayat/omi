@@ -80,5 +80,14 @@
   "settings.worker_mode": "Permissions",
   "settings.worker_mode_auto": "Ask before risky steps",
   "settings.worker_mode_unrestricted": "Unrestricted",
-  "settings.custom_backup": "provider:model, then Enter"
+  "settings.custom_backup": "provider:model, then Enter",
+  "settings.mascot": "Mascot",
+  "look.omi": "Omi",
+  "look.owl": "Owl",
+  "look.terminal": "Terminal",
+  "look.butler": "Butler",
+  "look.sticky": "Sticky",
+  "look.cat": "Cat",
+  "look.ghost": "Ghost",
+  "look.dog": "Dog"
 }

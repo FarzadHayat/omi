@@ -131,6 +131,16 @@ ShellRoot {
         shell.step = 8
       } else if (shell.step === 8 && h.lookToTalk) {
         shell.check("look to talk shows on after click", shell.find(widget, "lookButton").text === "Look to talk: On")
+        h.receive(JSON.stringify({ event: "settings", ui: { mascot: "ghost" } }))
+        var barMascot = shell.find(widget, "barMascot")
+        shell.check("mascot look follows settings", barMascot.persona === "ghost" && barMascot.look === "ghost"
+          && shell.find(widget.companion, "companionMascot").persona === "ghost", barMascot.persona)
+        widget.settingsOpen = true
+        var catTile = shell.find(widget, "look_cat")
+        if (catTile) catTile.clicked()
+        shell.check("mascot picker switches the look", catTile !== null && h.mascotLook === "cat" && barMascot.look === "cat",
+          [catTile !== null, h.mascotLook])
+        widget.settingsOpen = false
         widget.moveCursor(1)
         shell.check("cursor reaches settings", widget.currentRow === "settings", widget.currentRow)
         h.receive(JSON.stringify({ event: "tune", active: true, title: "Step 2 of 3 · Talk to Omi",

@@ -174,7 +174,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="show daemon state")
     sub.add_parser("yes", help="approve the pending confirmation")
     sub.add_parser("no", help="refuse the pending confirmation")
-    st = sub.add_parser("set", help="change a setting live (brain.*, stt.engine, tts.*, audio.sounds, wake.*)")
+    st = sub.add_parser("set", help="change a setting live (brain.*, stt.engine, tts.*, audio.sounds, ui.mascot, wake.*)")
     st.add_argument("key")
     st.add_argument("value")
     st.add_argument("--save", action="store_true", help="also persist this setting to config.toml")

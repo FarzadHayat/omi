@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omi Persona Lab</title>
+<style>
+@property --body { syntax: "<color>"; inherits: true; initial-value: white; }
+@property --eye { syntax: "<color>"; inherits: true; initial-value: white; }
+
+:root {
+  --bg: #1a1b26; --fg: #c0caf5; --accent: #7aa2f7; --urgent: #f7768e; --warm: #e0af68; --ok: #9ece6a;
+  --surface: color-mix(in oklab, var(--bg) 93%, var(--fg));
+  --line: color-mix(in oklab, var(--bg) 82%, var(--fg));
+  --muted: color-mix(in oklab, var(--fg) 62%, var(--bg));
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: var(--font-sans, system-ui, sans-serif); }
+.lab { display: grid; gap: 14px; }
+
+.controls {
+  display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
+  padding: 12px 14px; border-radius: 14px;
+  background: var(--surface); color: var(--fg); border: 1px solid var(--line);
+}
+.seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.seg button, .tbtn, select {
+  font: inherit; font-size: 13px; color: var(--fg);
+  background: color-mix(in oklab, var(--bg) 88%, var(--fg));
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 10px; min-height: 32px; cursor: pointer;
+}
+.seg button[aria-pressed="true"], .tbtn[aria-pressed="true"] {
+  background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600;
+}
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.controls label { font-size: 13px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.spacer { flex: 1; }
+
+.card {
+  display: grid; grid-template-columns: 220px 1fr; gap: 16px;
+  padding: 14px; border-radius: 16px;
+  background: var(--surface); color: var(--fg); border: 1px solid var(--line);
+}
+@media (max-width: 560px) { .card { grid-template-columns: 1fr; } }
+.stage {
+  position: relative; border-radius: 12px; min-height: 232px;
+  display: grid; place-items: center; padding: 18px 12px 44px;
+  background: radial-gradient(circle at 50% 40%, color-mix(in oklab, var(--accent) 15%, var(--bg)) 0%, var(--bg) 70%);
+  border: 1px solid var(--line); overflow: hidden;
+}
+.bubble {
+  position: absolute; left: 10px; right: 10px; bottom: 10px;
+  font-size: 12px; line-height: 1.35; text-align: center; color: var(--fg);
+  padding: 6px 10px; border-radius: 10px;
+  background: color-mix(in oklab, var(--bg) 80%, var(--fg));
+  border: 1px solid var(--line);
+}
+.num { position: absolute; top: 8px; left: 10px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.info h2 { margin: 2px 0 2px; font-size: 17px; letter-spacing: -0.01em; }
+.lineage { font-size: 12px; color: var(--accent); margin: 0 0 6px; }
+.info p { margin: 0 0 12px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 6px; }
+.bar {
+  display: flex; align-items: center; gap: 12px; height: 28px; padding: 0 10px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  font-size: 12px; color: var(--fg); margin-bottom: 12px; font-variant-numeric: tabular-nums;
+}
+.bar .ws { display: flex; gap: 8px; color: var(--muted); }
+.bar .ws b { color: var(--fg); }
+.bar .clock { flex: 1; text-align: center; }
+.bar .right { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+.states { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.states figure {
+  margin: 0; display: grid; justify-items: center; gap: 4px; padding: 8px 0 6px;
+  border-radius: 8px; background: var(--bg); border: 1px solid var(--line);
+}
+.states figcaption { font-size: 10px; color: var(--muted); }
+@media (max-width: 420px) { .states { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+/* ---------- mascot runtime ---------- */
+.m { --lx: 0; --ly: 0; --bd: 0s; position: relative; flex: none; }
+.m svg { width: 100%; height: 100%; overflow: visible; display: block; }
+.m {
+  --body: var(--fg); --eye: var(--fg); --ink: var(--bg);
+  --body-hi: color-mix(in oklab, var(--body) 66%, white);
+  --body-lo: color-mix(in oklab, var(--body) 70%, black);
+  --visor: var(--bg);
+  --visor-hi: color-mix(in oklab, var(--bg) 82%, var(--fg));
+  --fg-lo: color-mix(in oklab, var(--fg) 62%, var(--bg));
+  --shell: color-mix(in oklab, var(--fg) 30%, var(--bg));
+  transition: --body .25s ease, --eye .25s ease;
+}
+.m.st-listening, .m.st-acting { --body: var(--accent); --eye: var(--accent); }
+.m.st-confirming { --body: var(--urgent); --eye: var(--urgent); }
+.m.st-offline {
+  --body: color-mix(in oklab, var(--fg) 38%, var(--bg));
+  --eye: color-mix(in oklab, var(--fg) 45%, var(--bg));
+}
+.m.tint-accent:not(.st-confirming):not(.st-offline) { --body: var(--accent); }
+.m.tint-warm:not(.st-confirming):not(.st-offline) { --body: var(--warm); }
+.m.tiny .deco { display: none; }
+.m.tiny .full { display: none; }
+.m:not(.tiny) .tinyonly { display: none; }
+
+.gaze { transform: translate(calc(var(--lx) * 6px), calc(var(--ly) * 5px)); transition: transform .14s ease-out; }
+.pgaze { transform: translate(calc(var(--lx) * 3.4px), calc(var(--ly) * 3px)); transition: transform .14s ease-out; }
+.st-thinking .gaze, .st-thinking .pgaze { animation: glance 2.6s ease-in-out infinite; }
+.st-thinking .pgaze { animation-name: pglance; }
+@keyframes glance { 0%, 100% { transform: translate(0, 0); } 20%, 38% { transform: translate(-6px, -4px); } 55%, 75% { transform: translate(6px, -3px); } }
+@keyframes pglance { 0%, 100% { transform: translate(0, 0); } 20%, 38% { transform: translate(-3.5px, -3px); } 55%, 75% { transform: translate(3.5px, -3px); } }
+
+.blink { transform-box: fill-box; transform-origin: center; animation: blink 4.8s infinite; animation-delay: var(--bd); }
+@keyframes blink { 0%, 91%, 100% { transform: scaleY(1); } 94% { transform: scaleY(.08); } }
+
+.float { transform-origin: 50px 50px; }
+.st-idle .float { animation: breathe 4.2s ease-in-out infinite; }
+.st-listening .float, .st-speaking .float { animation: bob 1.4s ease-in-out infinite; }
+.st-thinking .float { animation: bob 2.4s ease-in-out infinite; }
+.st-offline .float { animation: breathe 6s ease-in-out infinite; }
+.tiny .float, .tiny .drift { animation: none !important; }
+@keyframes breathe { 50% { transform: scale(1.018); } }
+@keyframes bob { 50% { transform: translateY(-3.5px); } }
+
+.bar-rect { transform-box: fill-box; transform-origin: center; animation: talk .46s ease-in-out infinite alternate; }
+@keyframes talk { from { transform: scaleY(.35); } to { transform: scaleY(1.15); } }
+.talko { transform-box: fill-box; transform-origin: center; animation: talko .32s ease-in-out infinite alternate; }
+@keyframes talko { from { transform: scaleY(.35); } to { transform: scaleY(1.1); } }
+
+.badge { transform-box: fill-box; transform-origin: center; animation: pop .45s cubic-bezier(.3, 1.6, .5, 1) both, nudge 1.6s .45s ease-in-out infinite; }
+@keyframes pop { from { transform: scale(0); } }
+@keyframes nudge { 0%, 70%, 100% { transform: rotate(0); } 78% { transform: rotate(-14deg); } 88% { transform: rotate(10deg); } }
+.zz { animation: zz 3s ease-in-out infinite; }
+.zz.b { animation-delay: -1.5s; }
+@keyframes zz { 0% { transform: translate(0, 6px); opacity: 0; } 30% { opacity: .7; } 100% { transform: translate(6px, -10px); opacity: 0; } }
+.spin { transform-origin: 50px 50px; animation: spin 3.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.dash { animation: dash 1s linear infinite; }
+@keyframes dash { to { stroke-dashoffset: -28; } }
+.twinkle { transform-box: fill-box; transform-origin: center; animation: twinkle 1.8s ease-in-out infinite; }
+@keyframes twinkle { 0%, 100% { transform: scale(.2); opacity: 0; } 50% { transform: scale(1); opacity: 1; } }
+
+/* 1 Iris */
+.k-iris .iris { transform-origin: 50px 50px; }
+.k-iris.st-listening .iris { animation: dilate 1.6s ease-in-out infinite alternate; }
+.k-iris.st-speaking .iris { animation: ipulse .3s ease-in-out infinite alternate; }
+.k-iris .float { animation: none !important; }
+@keyframes dilate { from { transform: scale(.94); } to { transform: scale(1.06); } }
+@keyframes ipulse { from { transform: scale(.86); } to { transform: scale(1.12); } }
+.k-iris .scan { animation: scan 1.4s ease-in-out infinite alternate; }
+@keyframes scan { from { transform: translateY(-26px); } to { transform: translateY(26px); } }
+
+/* 2 Sticky */
+.k-sticky { --paper: var(--warm); --paper-hi: color-mix(in oklab, var(--paper) 72%, white); --paper-lo: color-mix(in oklab, var(--paper) 78%, black); --paper-ink: color-mix(in oklab, var(--paper) 16%, black); }
+.k-sticky.st-offline { --paper: color-mix(in oklab, var(--warm) 38%, var(--bg)); }
+.k-sticky.st-idle .float { animation: hop 5s ease-in-out infinite; }
+.k-sticky.st-acting .float { animation: shake .28s ease-in-out infinite alternate; }
+.k-sticky.st-offline .float { animation: none; transform: rotate(5deg) translateY(4px); }
+@keyframes hop { 0%, 84%, 100% { transform: none; } 89% { transform: translateY(-6px) rotate(-3deg); } 94% { transform: translateY(0) rotate(1deg); } }
+@keyframes shake { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
+.k-sticky .brows { animation: none; }
+.k-sticky.st-speaking .brows { animation: browbob .32s ease-in-out infinite alternate; }
+@keyframes browbob { to { transform: translateY(-2.5px); } }
+.k-sticky .scribble { stroke-dasharray: 64; animation: scribble 1.6s ease-in-out infinite; }
+.k-sticky .scribble.b { animation-delay: .5s; }
+@keyframes scribble { 0% { stroke-dashoffset: 64; } 60%, 100% { stroke-dashoffset: 0; } }
+
+/* 3 Sprite */
+.k-sprite .wings { transform-origin: 50px 49px; animation: flap .14s ease-in-out infinite alternate; }
+.k-sprite.st-listening .wings, .k-sprite.st-acting .wings { animation-duration: .08s; }
+.k-sprite.st-thinking .wings { animation-duration: .22s; }
+.k-sprite.st-offline .wings { animation: none; transform: scaleX(.35); }
+@keyframes flap { to { transform: scaleX(.66) scaleY(1.04); } }
+.k-sprite .drift { transform-origin: 50px 50px; }
+.k-sprite.st-idle .drift { animation: hover 3.4s ease-in-out infinite; }
+.k-sprite.st-listening .drift { animation: near 1.2s ease-in-out infinite alternate; }
+.k-sprite.st-thinking .drift { animation: eight 3.6s ease-in-out infinite; }
+.k-sprite.st-speaking .drift { animation: chirp .5s ease-in-out infinite alternate; }
+.k-sprite.st-acting .drift { animation: zip .9s cubic-bezier(.6, 0, .4, 1) infinite alternate; }
+.k-sprite.st-confirming .drift { animation: bounce .45s ease-in-out infinite alternate; }
+.k-sprite.st-offline .drift { transform: translateY(20px) scale(.85); }
+@keyframes hover { 0%, 100% { transform: translate(0, 0); } 33% { transform: translate(4px, -5px); } 66% { transform: translate(-4px, -2px); } }
+@keyframes near { from { transform: scale(1.08); } to { transform: scale(1.14) translateY(-2px); } }
+@keyframes eight { 0%, 100% { transform: translate(0, 0); } 25% { transform: translate(-10px, -5px); } 50% { transform: translate(0, 0); } 75% { transform: translate(10px, -5px); } }
+@keyframes chirp { from { transform: scale(.96); } to { transform: scale(1.1) translateY(-3px); } }
+@keyframes zip { from { transform: translateX(-16px) rotate(-8deg); } to { transform: translateX(16px) rotate(8deg); } }
+@keyframes bounce { to { transform: translateY(-8px); } }
+
+/* 4 Holo */
+.k-holo .flicker { animation: flick 4.2s steps(1, end) infinite; }
+@keyframes flick { 0% { opacity: 1; transform: none; } 61% { opacity: .55; transform: translateX(2px); } 63% { opacity: 1; transform: none; } 86% { opacity: .8; } 87% { opacity: 1; } }
+.k-holo.st-listening .cone { animation: conepulse 1s ease-in-out infinite alternate; }
+@keyframes conepulse { from { opacity: .6; } to { opacity: 1; } }
+.k-holo .float { animation: none !important; }
+.k-holo .hover { animation: bob 2.8s ease-in-out infinite; }
+
+/* 5 Terminal */
+.m.k-term:not(.st-confirming):not(.st-offline) { --eye: var(--ok); }
+.k-term .cursor { animation: cursor 1s steps(1, end) infinite; }
+@keyframes cursor { 50% { opacity: 0; } }
+.k-term .dot { animation: dots 1.2s ease-in-out infinite; }
+.k-term .dot:nth-child(2) { animation-delay: .2s; }
+.k-term .dot:nth-child(3) { animation-delay: .4s; }
+@keyframes dots { 0%, 60%, 100% { opacity: .2; } 30% { opacity: 1; } }
+.k-term .prog { transform-box: fill-box; transform-origin: left center; animation: prog 1.8s ease-in-out infinite; }
+@keyframes prog { 0% { transform: scaleX(0); } 85%, 100% { transform: scaleX(1); } }
+.k-term .crt { transform-box: fill-box; transform-origin: center; animation: crt 3s ease-in-out infinite; }
+@keyframes crt { 0%, 100% { opacity: .15; transform: scaleX(.3); } 50% { opacity: .6; transform: scaleX(1); } }
+.k-term .float { animation: none !important; }
+
+/* 7 Owl */
+.k-owl { --owl: color-mix(in oklab, var(--warm) 46%, var(--bg)); --owl-hi: color-mix(in oklab, var(--warm) 62%, var(--fg)); --owl-lo: color-mix(in oklab, var(--warm) 34%, var(--bg)); --belly: color-mix(in oklab, var(--warm) 22%, var(--fg)); --disc: color-mix(in oklab, var(--fg) 86%, var(--warm)); --iris: color-mix(in oklab, var(--warm) 80%, white); }
+.k-owl.st-listening { --iris: var(--accent); }
+.k-owl.st-confirming { --iris: var(--urgent); }
+.k-owl.st-offline .owlwrap { opacity: .6; }
+.k-owl .head { transform-origin: 50px 62px; }
+.k-owl.st-thinking .head { animation: owltilt 3s ease-in-out infinite; }
+.k-owl.st-confirming .head { transform: rotate(16deg); }
+.k-owl.st-offline .head { transform: translateY(3px) rotate(-4deg); }
+@keyframes owltilt { 0%, 100% { transform: rotate(0); } 25%, 40% { transform: rotate(-16deg); } 62%, 80% { transform: rotate(12deg); } }
+.k-owl .tuftL { transform-origin: 30px 24px; } .k-owl .tuftR { transform-origin: 70px 24px; }
+.k-owl.st-listening .tuftL { transform: rotate(-12deg) translateY(-2px); }
+.k-owl.st-listening .tuftR { transform: rotate(12deg) translateY(-2px); }
+.k-owl .wingL { transform-origin: 30px 52px; } .k-owl .wingR { transform-origin: 70px 52px; }
+.k-owl.st-acting .wingL { animation: wingL .22s ease-in-out infinite alternate; }
+.k-owl.st-acting .wingR { animation: wingR .22s ease-in-out infinite alternate; }
+@keyframes wingL { to { transform: rotate(34deg); } }
+@keyframes wingR { to { transform: rotate(-34deg); } }
+.k-owl .beaklo { animation: none; }
+.k-owl.st-speaking .beaklo { animation: beak .2s ease-in-out infinite alternate; }
+@keyframes beak { to { transform: translateY(3.5px); } }
+
+/* 8 Butler */
+.k-butler { --hat: color-mix(in oklab, var(--fg) 20%, var(--bg)); --hat-hi: color-mix(in oklab, var(--fg) 34%, var(--bg)); }
+.k-butler .hat { transform-origin: 50px 27px; transition: transform .3s ease; }
+.k-butler.st-idle .hat { animation: tip 6s ease-in-out infinite; }
+.k-butler.st-listening .hat { transform: translateY(-4px); }
+.k-butler.st-offline .hat { transform: translateY(15px) scale(1.04); }
+@keyframes tip { 0%, 82%, 100% { transform: none; } 88%, 92% { transform: translateY(-5px) rotate(-10deg); } }
+.k-butler .whole { transform-origin: 50px 92px; }
+.k-butler.st-acting .whole { animation: bow 1.6s ease-in-out infinite; }
+@keyframes bow { 0%, 15%, 85%, 100% { transform: none; } 40%, 62% { transform: rotate(9deg) translateY(4px); } }
+.k-butler.st-acting .hat { animation: doff 1.6s ease-in-out infinite; }
+@keyframes doff { 0%, 15%, 85%, 100% { transform: none; } 40%, 62% { transform: translate(-8px, -6px) rotate(-22deg); } }
+.k-butler .stache { transform-box: fill-box; transform-origin: center top; }
+.k-butler.st-speaking .stache { animation: stache .2s ease-in-out infinite alternate; }
+.k-butler.st-idle .stache, .k-butler.st-thinking .stache { animation: twitch 3.6s ease-in-out infinite; }
+@keyframes stache { to { transform: translateY(2.2px) scaleX(1.05); } }
+@keyframes twitch { 0%, 88%, 100% { transform: none; } 91% { transform: rotate(-5deg); } 94% { transform: rotate(4deg); } }
+.k-butler .glint { animation: glint 2.4s ease-in-out infinite; }
+@keyframes glint { 0%, 70%, 100% { opacity: 0; transform: translateX(-6px); } 80% { opacity: .9; } 90% { opacity: 0; transform: translateX(6px); } }
+.k-butler.st-confirming .monocle { transform: translateY(-3px); }
+.k-butler.st-offline .eyesgrp, .k-butler.st-offline .monocle { opacity: 0; }
+
+.reduced .m *, .reduced .m { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) { .m *, .m { animation: none !important; } }
+</style>
+</head>
+<body>
+<main class="lab" id="lab">
+  <div class="controls" role="group" aria-label="Preview controls">
+    <div class="seg" id="stateSeg" role="group" aria-label="State"></div>
+    <span class="spacer"></span>
+    <label>Theme <select id="theme" aria-label="Omarchy theme"></select></label>
+    <button class="tbtn" id="demo" aria-pressed="true" type="button">Auto demo</button>
+    <button class="tbtn" id="motion" aria-pressed="false" type="button">Reduce motion</button>
+  </div>
+  <div id="cards" class="lab" aria-live="polite"></div>
+</main>
+
+<script>
+const THEMES = {
+  "Tokyo Night":      { bg: "#1a1b26", fg: "#c0caf5", accent: "#7aa2f7", urgent: "#f7768e", warm: "#e0af68", ok: "#9ece6a" },
+  "Catppuccin":       { bg: "#1e1e2e", fg: "#cdd6f4", accent: "#89b4fa", urgent: "#f38ba8", warm: "#f9e2af", ok: "#a6e3a1" },
+  "Rose Pine":        { bg: "#191724", fg: "#e0def4", accent: "#c4a7e7", urgent: "#eb6f92", warm: "#f6c177", ok: "#9ccfd8" },
+  "Gruvbox":          { bg: "#282828", fg: "#ebdbb2", accent: "#83a598", urgent: "#fb4934", warm: "#fabd2f", ok: "#b8bb26" },
+  "Everforest":       { bg: "#2d353b", fg: "#d3c6aa", accent: "#a7c080", urgent: "#e67e80", warm: "#dbbc7f", ok: "#a7c080" },
+  "Kanagawa":         { bg: "#1f1f28", fg: "#dcd7ba", accent: "#7e9cd8", urgent: "#e82424", warm: "#e6c384", ok: "#98bb6c" },
+  "Catppuccin Latte": { bg: "#eff1f5", fg: "#4c4f69", accent: "#1e66f5", urgent: "#d20f39", warm: "#df8e1d", ok: "#40a02b" },
+};
+const STATES = ["idle", "listening", "thinking", "speaking", "acting", "confirming", "offline"];
+let state = "idle", reduced = false, uid = 0;
+
+/* ---------- shared parts ---------- */
+function eyes({ s, l, r, cy, w, h, color, glow, tiny, catchlight = true }) {
+  const f = glow && !tiny ? `filter="url(#${glow})"` : "";
+  const pill = (x, y, ww, hh, extra = "") =>
+    `<rect ${extra} x="${x - ww / 2}" y="${y - hh / 2}" width="${ww}" height="${hh}" rx="${Math.min(ww, hh) / 2}" fill="${color}" ${f}/>`;
+  const xs = [l, r];
+  let inner;
+  if (s === "offline") {
+    inner = xs.map(x => `<path d="M${x - w * .9},${cy + 1} Q${x},${cy + w * .85} ${x + w * .9},${cy + 1}" fill="none" stroke="${color}" stroke-width="${w * .55}" stroke-linecap="round"/>`).join("");
+  } else if (s === "speaking") {
+    inner = xs.map(x => `<path d="M${x - w * .95},${cy + h * .18} Q${x},${cy - h * .55} ${x + w * .95},${cy + h * .18}" fill="none" stroke="${color}" stroke-width="${w * .64}" stroke-linecap="round" ${f}/>`).join("");
+  } else if (s === "listening") {
+    const ww = w * 1.12, hh = h * 1.2;
+    inner = xs.map(x => pill(x, cy, ww, hh) + (catchlight ?
+      `<circle class="deco" cx="${x - ww * .14}" cy="${cy - hh * .26}" r="${ww * .2}" fill="white" opacity=".85"/>` : "")).join("");
+  } else if (s === "acting") {
+    inner = pill(l, cy + h * .1, w * 1.05, h * .5, `transform="rotate(12 ${l} ${cy})"`) +
+            pill(r, cy + h * .1, w * 1.05, h * .5, `transform="rotate(-12 ${r} ${cy})"`);
+  } else if (s === "confirming") {
+    inner = pill(l, cy, w, h, `class="blink"`) + pill(r, cy - h * .2, w, h * .72, `class="blink"`);
+  } else {
+    inner = `<g class="blink">${xs.map(x => pill(x, cy, w, h)).join("")}</g>`;
+  }
+  return `<g class="gaze">${inner}</g>`;
+}
+function bars(cx, y, color, k = 1) {
+  return [7, 13, 9].map((h, i) =>
+    `<rect class="bar-rect" style="animation-delay:${-i * .17}s" x="${cx + (i - 1) * 8 * k - 2.5 * k}" y="${y - h * k / 2}" width="${5 * k}" height="${h * k}" rx="${2.5 * k}" fill="${color}"/>`).join("");
+}
+function badge(tiny) {
+  const r = tiny ? 21 : 13, cx = tiny ? 80 : 85, cy = tiny ? 20 : 15;
+  return `<g class="badge"><circle cx="${cx}" cy="${cy}" r="${r}" fill="var(--urgent)" stroke="var(--bg)" stroke-width="${tiny ? 5 : 3}"/>
+    <text x="${cx}" y="${cy + r * .4}" text-anchor="middle" font-size="${r * 1.2}" font-weight="800" font-family="system-ui,sans-serif" fill="var(--bg)">?</text></g>`;
+}
+function zz() {
+  return `<g class="deco" fill="var(--fg)" font-family="system-ui,sans-serif" font-weight="700">
+    <text class="zz" x="78" y="22" font-size="15">z</text><text class="zz b" x="86" y="12" font-size="11">z</text></g>`;
+}
+const glowFilter = (id, sd = 2.4) => `<filter id="${id}" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="${sd}" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`;
+const blur = (id, sd) => `<filter id="${id}" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="${sd}"/></filter>`;
+const star = (x, y, k, delay) => `<path class="twinkle" style="animation-delay:${delay}s" transform="translate(${x} ${y}) scale(${k})" d="M0,-4 L1,-1 L4,0 L1,1 L0,4 L-1,1 L-4,0 L-1,-1Z" fill="var(--body-hi)"/>`;
+
+/* ---------- personas ---------- */
+const PERSONAS = [
+  {
+    key: "iris", name: "Iris", tint: "accent",
+    lineage: "The calm watching eye · HAL 9000, EVE, Portal cores",
+    pitch: "No face, just one glass lens. It looks at whatever you point at, opens wide when you speak, and pulses its light as it talks. Calm and a little uncanny.",
+    lines: { idle: "I'm here whenever you need me.", listening: "Go on.", thinking: "Considering…", speaking: "All systems are running normally.", acting: "Opening Firefox now.", confirming: "Are you sure you want me to do that?", offline: "…" },
+    render(p, s, t) {
+      const R = { idle: 15, listening: 21, thinking: 12, speaking: 16, acting: 13, confirming: 10, offline: 6 }[s];
+      return `<defs>
+        <radialGradient id="${p}h" cx=".35" cy=".28" r=".85"><stop offset="0" style="stop-color:color-mix(in oklab,var(--fg) 58%,var(--bg))"/><stop offset=".7" style="stop-color:color-mix(in oklab,var(--fg) 22%,var(--bg))"/><stop offset="1" style="stop-color:color-mix(in oklab,var(--bg) 70%,black)"/></radialGradient>
+        <radialGradient id="${p}l"><stop offset="0" style="stop-color:color-mix(in oklab,var(--bg) 55%,black)"/><stop offset="1" stop-color="#000"/></radialGradient>
+        <radialGradient id="${p}i"><stop offset="0" stop-color="#fff"/><stop offset=".2" style="stop-color:var(--body-hi)"/><stop offset=".6" style="stop-color:var(--body)"/><stop offset="1" style="stop-color:var(--body)" stop-opacity="0"/></radialGradient>
+        ${blur(p + "b", 4.5)}
+        <clipPath id="${p}c"><circle cx="50" cy="50" r="35"/></clipPath>
+      </defs>
+      <g class="float">
+        <circle cx="50" cy="50" r="46" fill="url(#${p}h)"/>
+        <circle class="deco" cx="50" cy="50" r="45.2" fill="none" stroke="white" stroke-opacity=".28" stroke-width="1"/>
+        <circle class="deco" cx="50" cy="50" r="38" fill="none" stroke="black" stroke-opacity=".4" stroke-width="3"/>
+        <circle cx="50" cy="50" r="${t ? 33 : 35}" fill="url(#${p}l)"/>
+        <circle class="deco" cx="50" cy="50" r="31" fill="none" style="stroke:var(--body)" stroke-opacity=".28" stroke-width="1.4" stroke-dasharray="1 3.06"/>
+        <g clip-path="url(#${p}c)">
+          <g class="gaze"><g class="iris">
+            <circle class="deco" cx="50" cy="50" r="${R * 1.9}" style="fill:var(--body)" opacity=".38" filter="url(#${p}b)"/>
+            <circle cx="50" cy="50" r="${R * (t ? 1.7 : 1.4)}" fill="url(#${p}i)"/>
+            <circle cx="50" cy="50" r="${Math.max(2.4, R * .22)}" fill="white" opacity=".95"/>
+          </g></g>
+          ${s === "thinking" || s === "acting" ? `<circle class="deco spin" cx="50" cy="50" r="26" fill="none" style="stroke:var(--body)" stroke-opacity=".55" stroke-width="2.2" stroke-dasharray="10 17.2"/>` : ""}
+          ${s === "acting" ? `<rect class="deco scan" x="14" y="49" width="72" height="1.8" style="fill:var(--body)" opacity=".8"/>` : ""}
+        </g>
+        <path class="deco" d="M25,38 A27,27 0 0 1 41,22" fill="none" stroke="white" stroke-opacity=".32" stroke-width="4" stroke-linecap="round"/>
+        <circle class="deco" cx="64" cy="29" r="2.4" fill="white" opacity=".5"/>
+      </g>
+      ${s === "confirming" ? badge(t) : ""}`;
+    },
+  },
+  {
+    key: "sticky", name: "Sticky",
+    lineage: "The eager desktop helper · Clippy, Office Assistants, Bonzi",
+    pitch: "A sticky note with very expressive eyebrows. It hops to get your attention, scribbles while it thinks, and droops when it's off. Eager, chatty and a bit much, on purpose.",
+    lines: { idle: "Looks like you're working hard. Need a hand?", listening: "Ooh, tell me!", thinking: "Let me jot that down…", speaking: "Done! Your build passed.", acting: "On it!", confirming: "Delete 3 files? Just checking!", offline: "(folded up for the night)" },
+    render(p, s, t) {
+      const ink = "var(--paper-ink)";
+      const B = { idle: [0, 0, 0, 0], listening: [-8, 8, -5, -5], thinking: [0, 12, -6, 1], speaking: [-5, 5, -3, -3], acting: [16, -16, 2, 2], confirming: [4, -14, 0, -7], offline: [0, 0, 3, 3] }[s];
+      const brow = (x, a, lift) => `<path d="M${x - 7},${33 + lift + 2} Q${x},${33 + lift - 3} ${x + 7},${33 + lift + 2}" transform="rotate(${a} ${x} ${33 + lift})" fill="none" stroke="${ink}" stroke-width="${t ? 5 : 3.4}" stroke-linecap="round"/>`;
+      let mouth = "";
+      if (!t) {
+        if (s === "idle") mouth = `<path d="M43,58 Q50,64 57,58" fill="none" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`;
+        if (s === "listening") mouth = `<path d="M42,56 Q50,68 58,56Z" fill="${ink}"/>`;
+        if (s === "speaking") mouth = `<ellipse class="talko" cx="50" cy="59" rx="5" ry="4.5" fill="${ink}"/>`;
+        if (s === "thinking") mouth = `<path d="M46,58 L54,57" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>
+          <path class="scribble" d="M26,70 q4,-5 8,0 t8,0 t8,0 t8,0 t8,0" fill="none" stroke="${ink}" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/>
+          <path class="scribble b" d="M26,78 q4,-5 8,0 t8,0 t8,0" fill="none" stroke="${ink}" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/>`;
+        if (s === "acting") mouth = `<path d="M44,59 Q50,62 56,59" fill="none" stroke="${ink}" stroke-width="3" stroke-linecap="round"/>`;
+        if (s === "confirming") mouth = `<ellipse cx="50" cy="60" rx="3" ry="3.5" fill="${ink}"/>`;
+        if (s === "offline") mouth = `<path d="M45,60 Q50,58 55,60" fill="none" stroke="${ink}" stroke-width="2.5" stroke-linecap="round"/>`;
+      }
+      return `<defs>
+        <linearGradient id="${p}n" x1="0" y1="0" x2=".3" y2="1"><stop offset="0" style="stop-color:var(--paper-hi)"/><stop offset="1" style="stop-color:var(--paper)"/></linearGradient>
+        ${blur(p + "s", 3)}
+      </defs>
+      <g class="float" transform-origin="50 50">
+        <g transform="rotate(-3 50 50)">
+          <path class="deco" d="M16,18 H88 V74 L74,90 H16Z" fill="black" opacity=".35" filter="url(#${p}s)"/>
+          <path d="M13,13 H87 V71 L71,87 H13Z" fill="url(#${p}n)"/>
+          <rect class="deco" x="13" y="13" width="74" height="11" style="fill:var(--paper-lo)" opacity=".22"/>
+          <path class="deco" d="M87,71 L71,87 Q73,77 87,71Z" style="fill:var(--paper-lo)" opacity=".35"/>
+          <path d="M87,71 L71,87 Q72,74 87,71Z" style="fill:var(--paper-hi)"/>
+          <g class="brows">${brow(37, B[0], B[2])}${brow(63, B[1], B[3])}</g>
+          ${eyes({ s, l: 37, r: 63, cy: 45, w: t ? 10 : 7, h: t ? 15 : 11, color: ink, tiny: t })}
+          ${mouth}
+        </g>
+      </g>
+      ${s === "confirming" ? badge(t) : ""}${s === "offline" ? zz() : ""}`;
+    },
+  },
+  {
+    key: "sprite", name: "Sprite", tint: "accent",
+    lineage: "The fairy guide · Navi, Tinker Bell, game companions",
+    pitch: "A tiny winged light with no face at all. Its personality is all in how it flies: it hovers by you, darts in a figure eight while thinking, and zips back and forth while it works.",
+    lines: { idle: "Hey! Over here!", listening: "I'm listening!", thinking: "Hmm, which way…", speaking: "Your build passed!", acting: "Follow me!", confirming: "Wait! Are you sure?", offline: "(resting its wings)" },
+    render(p, s, t) {
+      return `<defs>
+        <radialGradient id="${p}c" cx=".42" cy=".4" r=".62"><stop offset="0" stop-color="#fff"/><stop offset=".35" style="stop-color:var(--body-hi)"/><stop offset="1" style="stop-color:var(--body)"/></radialGradient>
+        <linearGradient id="${p}w" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset="1" style="stop-color:var(--body-hi)" stop-opacity=".15"/></linearGradient>
+        ${blur(p + "a", 8)}
+      </defs>
+      ${s !== "offline" ? `<g class="deco">${star(18, 30, 1.1, 0)}${star(82, 26, .9, -.6)}${star(80, 74, 1.2, -1.1)}${star(22, 70, .8, -1.5)}</g>` : ""}
+      <g class="drift">
+        <circle class="deco" cx="50" cy="50" r="28" style="fill:var(--body)" opacity="${s === "offline" ? .15 : .45}" filter="url(#${p}a)"/>
+        <g class="wings">
+          <ellipse cx="29" cy="34" rx="${t ? 21 : 20}" ry="${t ? 10 : 7.5}" transform="rotate(-34 29 34)" fill="url(#${p}w)" style="stroke:var(--body-hi)" stroke-opacity=".7" stroke-width="1.2"/>
+          <ellipse cx="71" cy="34" rx="${t ? 21 : 20}" ry="${t ? 10 : 7.5}" transform="rotate(34 71 34)" fill="url(#${p}w)" style="stroke:var(--body-hi)" stroke-opacity=".7" stroke-width="1.2"/>
+          <ellipse class="full" cx="33" cy="61" rx="13" ry="5" transform="rotate(28 33 61)" fill="url(#${p}w)" style="stroke:var(--body-hi)" stroke-opacity=".6" stroke-width="1"/>
+          <ellipse class="full" cx="67" cy="61" rx="13" ry="5" transform="rotate(-28 67 61)" fill="url(#${p}w)" style="stroke:var(--body-hi)" stroke-opacity=".6" stroke-width="1"/>
+        </g>
+        <circle cx="50" cy="49" r="${t ? 17 : 12}" fill="url(#${p}c)"/>
+        <circle class="deco" cx="46" cy="45" r="3.4" fill="white" opacity=".9"/>
+      </g>
+      ${s === "confirming" ? badge(t) : ""}${s === "offline" ? zz() : ""}`;
+    },
+  },
+  {
+    key: "holo", name: "Holo", tint: "accent",
+    lineage: "The holographic AI · JARVIS, Cortana, Joi, sci-fi bridge computers",
+    pitch: "A wireframe head projected from a little emitter, with scanlines and the odd glitch. It spins faster while it thinks and throws data rings around itself while it works. Turning it off shuts the projector down.",
+    lines: { idle: "Online and standing by.", listening: "Receiving.", thinking: "Running the numbers.", speaking: "Build complete. Zero errors.", acting: "Deploying to workspace 2.", confirming: "Authorization required: delete 3 files?", offline: "Projector offline." },
+    render(p, s, t) {
+      const on = s !== "offline";
+      const dur = s === "thinking" ? 1.2 : s === "acting" ? 2 : 4;
+      const lon = (i) => reduced ? `<ellipse cx="50" cy="42" rx="${[22, 12, 4][i]}" ry="25" fill="none" style="stroke:var(--body)" stroke-opacity=".5" stroke-width="1.1"/>`
+        : `<ellipse cx="50" cy="42" rx="25" ry="25" fill="none" style="stroke:var(--body)" stroke-opacity=".5" stroke-width="1.1"><animate attributeName="rx" values="25;0;25" dur="${dur}s" begin="${-i * dur / 3}s" repeatCount="indefinite"/></ellipse>`;
+      return `<defs>
+        <linearGradient id="${p}c" x1="0" y1="1" x2="0" y2="0"><stop offset="0" style="stop-color:var(--body)" stop-opacity=".5"/><stop offset="1" style="stop-color:var(--body)" stop-opacity="0"/></linearGradient>
+        <radialGradient id="${p}f" cx=".45" cy=".4"><stop offset="0" style="stop-color:var(--body)" stop-opacity=".28"/><stop offset="1" style="stop-color:var(--body)" stop-opacity=".06"/></radialGradient>
+        <linearGradient id="${p}b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:color-mix(in oklab,var(--fg) 45%,var(--bg))"/><stop offset="1" style="stop-color:color-mix(in oklab,var(--bg) 70%,black)"/></linearGradient>
+        <pattern id="${p}s" width="4" height="3" patternUnits="userSpaceOnUse"><rect width="4" height="1.1" style="fill:var(--body-hi)" opacity=".35"/></pattern>
+        <clipPath id="${p}k"><circle cx="50" cy="42" r="25"/></clipPath>
+        ${glowFilter(p + "g", 1.6)}
+      </defs>
+      ${on ? `<path class="deco cone" d="M41,84 L59,84 L84,12 L16,12Z" fill="url(#${p}c)"/>` : ""}
+      ${on && s === "acting" ? `<ellipse class="deco dash" cx="50" cy="44" rx="40" ry="10" fill="none" style="stroke:var(--body-hi)" stroke-width="1.8" stroke-dasharray="5 9" transform="rotate(-8 50 44)"/>` : ""}
+      ${on ? `<g class="hover"><g class="flicker">
+        <circle cx="50" cy="42" r="${t ? 28 : 25}" fill="url(#${p}f)" style="stroke:var(--body-hi)" stroke-width="${t ? 4 : 1.8}" ${t ? "" : `filter="url(#${p}g)"`}/>
+        <g class="deco">
+          <ellipse cx="50" cy="42" rx="25" ry="7" fill="none" style="stroke:var(--body)" stroke-opacity=".55" stroke-width="1.1"/>
+          <ellipse cx="50" cy="31" rx="21" ry="5" fill="none" style="stroke:var(--body)" stroke-opacity=".4" stroke-width="1"/>
+          <ellipse cx="50" cy="53" rx="21" ry="5" fill="none" style="stroke:var(--body)" stroke-opacity=".4" stroke-width="1"/>
+          ${lon(0)}${lon(1)}${lon(2)}
+          <rect x="24" y="16" width="52" height="52" fill="url(#${p}s)" clip-path="url(#${p}k)"/>
+        </g>
+        ${eyes({ s, l: 41, r: 59, cy: t ? 42 : 40, w: t ? 12 : 8.5, h: t ? 9 : 5.5, color: "var(--body-hi)", glow: p + "g", tiny: t, catchlight: false })}
+        ${s === "speaking" && !t ? bars(50, 52, "var(--body-hi)", .55) : ""}
+      </g></g>` : ""}
+      <ellipse cx="50" cy="88" rx="${t ? 30 : 25}" ry="${t ? 9 : 7}" fill="url(#${p}b)"/>
+      <ellipse cx="50" cy="85.5" rx="${t ? 22 : 18}" ry="${t ? 4.5 : 3.6}" style="fill:var(--body)" opacity="${on ? .95 : .3}" ${t || !on ? "" : `filter="url(#${p}g)"`}/>
+      ${s === "confirming" ? badge(t) : ""}${s === "offline" ? zz() : ""}`;
+    },
+  },
+  {
+    key: "term", name: "Terminal",
+    lineage: "The screen-faced computer · GERTY, BMO, the smiling Macintosh",
+    pitch: "A tiny retro CRT whose face is drawn in green phosphor. It types its thoughts as dots, shows a progress bar when it works, and asks Y/N before risky things. Very at home on Omarchy.",
+    lines: { idle: "READY.", listening: "> _", thinking: "PROCESSING...", speaking: "BUILD PASSED. NICE.", acting: "LOADING FIREFOX ████░░", confirming: "DELETE 3 FILES? (Y/N)", offline: "" },
+    render(p, s, t) {
+      const E = "var(--eye)";
+      let face = "";
+      if (s === "offline") face = `<rect class="crt deco" x="22" y="40.5" width="56" height="1.6" fill="var(--fg)"/>`;
+      else {
+        face = eyes({ s, l: 41, r: 59, cy: t ? 40 : 36, w: t ? 9 : 5.5, h: t ? 16 : 11, color: E, glow: p + "g", tiny: t, catchlight: false });
+        if (!t) {
+          if (s === "idle") face += `<path d="M44,48 Q50,52 56,48" fill="none" stroke="${E}" stroke-width="2.4" stroke-linecap="round" filter="url(#${p}g)"/>`;
+          if (s === "listening") face += `<rect class="cursor" x="47.5" y="46" width="5" height="7" fill="${E}" filter="url(#${p}g)"/>`;
+          if (s === "thinking") face += `<g filter="url(#${p}g)"><circle class="dot" cx="43" cy="50" r="1.9" fill="${E}"/><circle class="dot" cx="50" cy="50" r="1.9" fill="${E}"/><circle class="dot" cx="57" cy="50" r="1.9" fill="${E}"/></g>`;
+          if (s === "speaking") face += bars(50, 50, E, .55);
+          if (s === "acting") face += `<rect x="31" y="47" width="38" height="6" rx="1" fill="none" stroke="${E}" stroke-width="1.3"/><rect class="prog" x="32.5" y="48.5" width="35" height="3" fill="${E}" filter="url(#${p}g)"/>`;
+          if (s === "confirming") face += `<text x="50" y="54" text-anchor="middle" font-family="ui-monospace,monospace" font-weight="700" font-size="8.5" fill="${E}" filter="url(#${p}g)">Y/N?</text>`;
+        }
+      }
+      return `<defs>
+        <linearGradient id="${p}c" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:color-mix(in oklab,var(--fg) 80%,var(--bg))"/><stop offset="1" style="stop-color:color-mix(in oklab,var(--fg) 52%,var(--bg))"/></linearGradient>
+        <radialGradient id="${p}s" cx=".5" cy=".45" r=".7"><stop offset="0" style="stop-color:color-mix(in oklab,color-mix(in oklab,var(--bg) 65%,black) 88%,var(--ok))"/><stop offset="1" style="stop-color:color-mix(in oklab,var(--bg) 45%,black)"/></radialGradient>
+        <pattern id="${p}l" width="4" height="2.4" patternUnits="userSpaceOnUse"><rect width="4" height="1" fill="black" opacity=".3"/></pattern>
+        <clipPath id="${p}k"><rect x="18" y="16" width="64" height="48" rx="9"/></clipPath>
+        ${glowFilter(p + "g", 1.3)}
+      </defs>
+      <g class="float">
+        <path class="full" d="M38,80 L62,80 L67,90 L33,90Z" style="fill:color-mix(in oklab,var(--fg) 45%,var(--bg))"/>
+        <rect class="full" x="26" y="88" width="48" height="5" rx="2.5" style="fill:color-mix(in oklab,var(--fg) 55%,var(--bg))"/>
+        <rect x="${t ? 4 : 8}" y="${t ? 6 : 7}" width="${t ? 92 : 84}" height="${t ? 86 : 75}" rx="13" fill="url(#${p}c)"/>
+        <path class="deco" d="M14,9 H86" stroke="white" stroke-opacity=".5" stroke-width="1.4" stroke-linecap="round"/>
+        <rect x="${t ? 12 : 15}" y="${t ? 13 : 13}" width="${t ? 76 : 70}" height="${t ? 64 : 54}" rx="11" style="fill:color-mix(in oklab,var(--fg) 30%,var(--bg))"/>
+        <rect x="${t ? 15 : 18}" y="16" width="${t ? 70 : 64}" height="${t ? 58 : 48}" rx="9" fill="url(#${p}s)"/>
+        <g clip-path="url(#${p}k)">
+          <g>${face}</g>
+          <rect class="deco" x="18" y="16" width="64" height="48" fill="url(#${p}l)"/>
+          <path class="deco" d="M22,24 Q30,18 44,18" fill="none" stroke="white" stroke-opacity=".12" stroke-width="5" stroke-linecap="round"/>
+        </g>
+        <rect class="deco" x="21" y="72" width="22" height="3" rx="1.5" style="fill:color-mix(in oklab,var(--fg) 40%,var(--bg))"/>
+        <circle class="deco" cx="79" cy="73.5" r="2.2" style="fill:${s === "offline" ? "color-mix(in oklab,var(--fg) 40%,var(--bg))" : "var(--ok)"}"/>
+      </g>
+      ${s === "confirming" && t ? badge(t) : ""}${s === "offline" ? zz() : ""}`;
+    },
+  },
+  {
+    key: "voice", name: "Voice", tint: "warm",
+    lineage: "The faceless voice · Samantha in Her, KITT, the ship's computer",
+    pitch: "Just one warm line of light. It ripples into a circle while you talk, loops into an infinity sign while it thinks, becomes a live waveform as it speaks, and bends into a question mark to ask. The most human of the set.",
+    lines: { idle: "I'm here.", listening: "Mm-hm.", thinking: "Let me think about that.", speaking: "Your build passed. Nice work.", acting: "Doing it now.", confirming: "Do you want me to delete those?", offline: "" },
+    render(p, s, t) {
+      return `<defs>${blur(p + "b", 7)}<filter id="${p}g" filterUnits="userSpaceOnUse" x="-10" y="-10" width="120" height="120"><feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+        <circle class="deco" cx="50" cy="50" r="32" style="fill:var(--body)" opacity="${s === "offline" ? .05 : .14}" filter="url(#${p}b)"/>
+        <path class="vline" d="M30,50 L70,50" fill="none" style="stroke:var(--body)" stroke-width="${t ? 11 : 6}" stroke-linecap="round" stroke-linejoin="round" ${t ? "" : `filter="url(#${p}g)"`}/>
+        ${s === "confirming" ? `<circle cx="50" cy="76" r="${t ? 7 : 4.2}" style="fill:var(--body)"/>` : ""}`;
+    },
+    tick(el, s, time, tiny) {
+      const path = el.querySelector(".vline"); if (!path) return;
+      const T = time / 1000, pts = [];
+      let d = "", dash = "none", off = 0;
+      if (s === "idle") {
+        for (let i = 0; i <= 40; i++) { const u = i / 40; pts.push([24 + u * 52, 50 + 2.4 * Math.sin(u * Math.PI * 2 + T * 1.6) * Math.sin(Math.PI * u)]); }
+      } else if (s === "speaking") {
+        const amp = 5 + 10 * Math.abs(Math.sin(T * 3.1) * Math.sin(T * 1.7 + 1));
+        for (let i = 0; i <= 60; i++) { const u = i / 60; pts.push([16 + u * 68, 50 + amp * Math.sin(Math.PI * u) ** 1.5 * Math.sin(u * 22 - T * 11)]); }
+      } else if (s === "listening") {
+        for (let i = 0; i <= 72; i++) { const a = i / 72 * Math.PI * 2; const r = 26 + 1.8 * Math.sin(6 * a + T * 3) + 1.2 * Math.sin(3 * a - T * 2); pts.push([50 + r * Math.cos(a), 50 + r * Math.sin(a)]); }
+      } else if (s === "thinking") {
+        for (let i = 0; i <= 90; i++) { const a = i / 90 * Math.PI * 2, k = 1 + Math.sin(a) ** 2; pts.push([50 + 34 * Math.cos(a) / k, 50 + 34 * Math.sin(a) * Math.cos(a) / k]); }
+        dash = "62 120"; off = -(T * 90) % 182;
+      } else if (s === "acting") {
+        pts.push([20, 50], [80, 50]); dash = "12 7"; off = -(T * 40) % 19;
+      } else if (s === "confirming") {
+        d = "M37,36 C37,22 63,22 63,36 C63,46 50,47 50,60";
+      } else {
+        const r = 1 + .6 * Math.sin(T * 1.2);
+        d = `M${50 - r},50 L${50 + r},50`;
+      }
+      if (!d) d = "M" + pts.map(([x, y]) => x.toFixed(2) + "," + y.toFixed(2)).join(" L");
+      path.setAttribute("d", d);
+      path.setAttribute("stroke-dasharray", dash);
+      path.setAttribute("stroke-dashoffset", off);
+    },
+  },
+  {
+    key: "owl", name: "Owl",
+    lineage: "The wise familiar · Archimedes, Rover the search dog, game owls",
+    pitch: "A little owl familiar. Its ear tufts perk up when you speak, it tilts its head right round while thinking, flaps its wings while it works, and gives you a sideways look before anything risky.",
+    lines: { idle: "Hoo's there?", listening: "I'm all ears. Well, tufts.", thinking: "Let me ponder that.", speaking: "Wisely done: the build passed.", acting: "Swooping in.", confirming: "Are you quite sure?", offline: "(fast asleep on its perch)" },
+    render(p, s, t) {
+      const big = s === "listening" ? 1.1 : 1;
+      const eye = (x, k = 1) => {
+        if (s === "offline") return `<path d="M${x - 8},42 Q${x},48 ${x + 8},42" fill="none" stroke="#1a1a1a" stroke-width="${t ? 4.5 : 3}" stroke-linecap="round"/>`;
+        const r = 9.5 * big * k, pr = (s === "listening" ? 6.2 : 5) * k;
+        return `<g class="${s === "idle" || s === "thinking" ? "blink" : ""}">
+          <circle cx="${x}" cy="40" r="${r}" style="fill:var(--iris)"/>
+          <g class="pgaze"><circle cx="${x}" cy="40" r="${pr}" fill="#141414"/><circle class="deco" cx="${x - 2.2}" cy="37.6" r="${pr * .38}" fill="white"/></g>
+          ${s === "acting" ? `<path d="M${x - 11},40 A11,11 0 0 1 ${x + 11},40 Z" style="fill:var(--disc)" transform="rotate(${x < 50 ? 12 : -12} ${x} 40)"/>` : ""}
+          ${s === "speaking" ? `<path d="M${x - 11},${40 + r * .55} A11,11 0 0 0 ${x + 11},${40 + r * .55} Z" style="fill:var(--disc)"/>` : ""}
+        </g>`;
+      };
+      return `<defs>
+        <radialGradient id="${p}b" cx=".4" cy=".3" r=".8"><stop offset="0" style="stop-color:var(--owl-hi)"/><stop offset="1" style="stop-color:var(--owl)"/></radialGradient>
+        ${blur(p + "s", 2.5)}
+      </defs>
+      <g class="float"><g class="owlwrap">
+        <path class="full" d="M41,90 l-3,5 M44,91 l0,5 M47,90 l3,5 M53,90 l-3,5 M56,91 l0,5 M59,90 l3,5" style="stroke:var(--warm)" stroke-width="2.4" stroke-linecap="round"/>
+        <g class="wingL full"><ellipse cx="26" cy="68" rx="9" ry="19" transform="rotate(14 26 68)" style="fill:var(--owl-lo)"/></g>
+        <g class="wingR full"><ellipse cx="74" cy="68" rx="9" ry="19" transform="rotate(-14 74 68)" style="fill:var(--owl-lo)"/></g>
+        <ellipse cx="50" cy="68" rx="${t ? 30 : 26}" ry="${t ? 27 : 24}" fill="url(#${p}b)"/>
+        <ellipse class="full" cx="50" cy="74" rx="15" ry="15" style="fill:var(--belly)" opacity=".9"/>
+        <path class="deco" d="M43,68 l3,3 l3,-3 M51,68 l3,3 l3,-3 M47,75 l3,3 l3,-3 M43,81 l3,3 l3,-3 M51,81 l3,3 l3,-3" fill="none" style="stroke:var(--owl)" stroke-width="1.4" stroke-linecap="round" opacity=".6"/>
+        <g class="head">
+          <path class="tuftL" d="M22,28 L20,${t ? 4 : 7} L38,20Z" style="fill:var(--owl-lo)"/>
+          <path class="tuftR" d="M78,28 L80,${t ? 4 : 7} L62,20Z" style="fill:var(--owl-lo)"/>
+          <ellipse cx="50" cy="40" rx="${t ? 33 : 30}" ry="${t ? 27 : 25}" fill="url(#${p}b)"/>
+          <circle cx="36" cy="40" r="${t ? 15 : 14}" style="fill:var(--disc)"/>
+          <circle cx="64" cy="40" r="${t ? 15 : 14}" style="fill:var(--disc)"/>
+          ${eye(36)}${eye(64, s === "confirming" ? 1.15 : 1)}
+          <path d="M45.5,47 L54.5,47 L50,55Z" style="fill:color-mix(in oklab,var(--warm) 70%,black)"/>
+          <path class="beaklo full" d="M47,51 L53,51 L50,56Z" style="fill:color-mix(in oklab,var(--warm) 50%,black)"/>
+        </g>
+      </g></g>
+      ${s === "confirming" ? badge(t) : ""}${s === "offline" ? zz() : ""}`;
+    },
+  },
+  {
+    key: "butler", name: "Butler",
+    lineage: "The digital butler · Jeeves, Alfred, early JARVIS",
+    pitch: "An invisible gentleman: just a top hat, a monocle, a fine mustache and a bow tie floating where a face would be. It lifts its hat to listen, bows before doing something, and pulls the hat over its eyes to sleep.",
+    lines: { idle: "At your service.", listening: "Do go on.", thinking: "One moment, if you please.", speaking: "Your build has passed, as expected.", acting: "At once.", confirming: "Shall I discard these three files?", offline: "The butler is off duty." },
+    render(p, s, t) {
+      const half = "M50,58 C53,54 59,53 63,56 C66,59 70,59 72,55 C73,62 67,66 61,63 C57,61 53,61 50,62Z";
+      return `<defs>
+        <linearGradient id="${p}h" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style="stop-color:var(--hat-hi)"/><stop offset=".5" style="stop-color:var(--hat)"/><stop offset="1" style="stop-color:color-mix(in oklab,var(--hat) 70%,black)"/></linearGradient>
+        <radialGradient id="${p}g" cx=".5" cy=".45" r=".6"><stop offset="0" style="stop-color:var(--fg)" stop-opacity=".07"/><stop offset="1" style="stop-color:var(--fg)" stop-opacity="0"/></radialGradient>
+        <clipPath id="${p}m"><circle cx="62" cy="44" r="10"/></clipPath>
+      </defs>
+      <g class="float"><g class="whole">
+        <ellipse class="deco" cx="50" cy="52" rx="30" ry="34" fill="url(#${p}g)"/>
+        <g class="eyesgrp">${eyes({ s, l: 38, r: 62, cy: 44, w: t ? 10 : 6, h: t ? 14 : 9, color: "var(--fg)", tiny: t, catchlight: false })}</g>
+        <g class="monocle full">
+          <circle cx="62" cy="44" r="10.5" style="fill:var(--fg);stroke:var(--warm)" fill-opacity=".06" stroke-width="2.4"/>
+          <g clip-path="url(#${p}m)"><path class="glint" d="M57,36 L54,52" stroke="white" stroke-width="2.4" stroke-linecap="round"/></g>
+          <path class="deco" d="M72,47 Q82,62 76,78" fill="none" stroke="var(--warm)" stroke-width="1.1" stroke-dasharray="1.6 2.2"/>
+        </g>
+        <g class="stache"><path d="${half}" style="fill:var(--fg)"/><path d="${half}" transform="translate(100 0) scale(-1 1)" style="fill:var(--fg)"/></g>
+        <g class="full">
+          <path d="M50,82 L36,75 Q34,82 36,89Z" style="fill:var(--accent)"/>
+          <path d="M50,82 L64,75 Q66,82 64,89Z" style="fill:var(--accent)"/>
+          <rect x="46.5" y="78.5" width="7" height="7" rx="2" style="fill:color-mix(in oklab,var(--accent) 70%,black)"/>
+        </g>
+        <g class="hat">
+          <path d="M34,26 L35,8 Q35,4 39,4 H61 Q65,4 65,8 L66,26Z" fill="url(#${p}h)" style="stroke:var(--fg-lo)" stroke-width="1.1"/>
+          <rect x="34.6" y="19" width="30.8" height="5" style="fill:var(--accent)"/>
+          <ellipse cx="50" cy="27" rx="${t ? 30 : 25}" ry="${t ? 6 : 4.5}" style="fill:var(--hat);stroke:var(--fg-lo)" stroke-width="1.1"/>
+          <path class="deco" d="M40,7 L39.4,18" stroke="white" stroke-opacity=".25" stroke-width="2.2" stroke-linecap="round"/>
+        </g>
+      </g></g>
+      ${s === "confirming" ? badge(t) : ""}${s === "offline" ? zz() : ""}`;
+    },
+  },
+];
+
+/* ---------- page ---------- */
+function mascot(P, s, size) {
+  const tiny = size < 28, p = "m" + (uid++) + "_";
+  return `<div class="m k-${P.key} st-${s}${tiny ? " tiny" : ""}${P.tint ? " tint-" + P.tint : ""}" ${P.tick ? `data-tick="${P.key}"` : ""} data-s="${s}" role="img" aria-label="${P.name}, ${s}"
+    style="width:${size}px;height:${size}px;--bd:${(-Math.random() * 4).toFixed(2)}s"><svg viewBox="0 0 100 100" aria-hidden="true">${P.render(p, s, tiny)}</svg></div>`;
+}
+const BY_KEY = Object.fromEntries(PERSONAS.map(P => [P.key, P]));
+function render() {
+  document.getElementById("cards").innerHTML = PERSONAS.map((P, i) => `
+    <article class="card" aria-labelledby="n-${P.key}">
+      <div class="stage">
+        <span class="num">${i + 1}</span>
+        ${mascot(P, state, 140)}
+        ${P.lines[state] ? `<span class="bubble">${P.lines[state]}</span>` : ""}
+      </div>
+      <div class="info">
+        <h2 id="n-${P.key}">${P.name}</h2>
+        <div class="lineage">${P.lineage}</div>
+        <p>${P.pitch}</p>
+        <div class="lbl">In the bar, actual size</div>
+        <div class="bar"><span class="ws"><b>1</b><span>2</span><span>3</span></span><span class="clock">Thu 10:42</span>
+          <span class="right">${mascot(P, state, 18)}<span aria-hidden="true">●</span><span aria-hidden="true">▮</span></span></div>
+        <div class="lbl">Every state</div>
+        <div class="states">${STATES.map(st => `<figure>${mascot(P, st, 40)}<figcaption>${st}</figcaption></figure>`).join("")}</div>
+      </div>
+    </article>`).join("");
+  tickAll(performance.now());
+}
+function tickAll(now) {
+  document.querySelectorAll(".m[data-tick]").forEach(el =>
+    BY_KEY[el.dataset.tick].tick(el, el.dataset.s, reduced ? 0 : now, el.classList.contains("tiny")));
+}
+(function loop(now) { if (!reduced) tickAll(now); requestAnimationFrame(loop); })(performance.now());
+
+const seg = document.getElementById("stateSeg");
+seg.innerHTML = STATES.map(s => `<button type="button" data-s="${s}" aria-pressed="${s === state}">${s}</button>`).join("");
+function setState(s) { state = s; seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.s === s)); render(); }
+seg.addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; stopDemo(); setState(b.dataset.s); });
+
+const themeSel = document.getElementById("theme");
+themeSel.innerHTML = Object.keys(THEMES).map(n => `<option>${n}</option>`).join("");
+function applyTheme(n) { for (const [k, v] of Object.entries(THEMES[n])) document.documentElement.style.setProperty("--" + k, v); }
+themeSel.addEventListener("change", () => applyTheme(themeSel.value));
+applyTheme(themeSel.value);
+
+let demoTimer = null;
+const demoBtn = document.getElementById("demo");
+function startDemo() { demoBtn.setAttribute("aria-pressed", "true"); demoTimer = setInterval(() => setState(STATES[(STATES.indexOf(state) + 1) % STATES.length]), 3000); }
+function stopDemo() { clearInterval(demoTimer); demoTimer = null; demoBtn.setAttribute("aria-pressed", "false"); }
+demoBtn.addEventListener("click", () => demoTimer ? stopDemo() : startDemo());
+
+const motionBtn = document.getElementById("motion");
+motionBtn.addEventListener("click", () => {
+  reduced = !reduced; motionBtn.setAttribute("aria-pressed", reduced);
+  document.getElementById("lab").classList.toggle("reduced", reduced);
+  if (reduced) stopDemo();
+  render();
+});
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) motionBtn.click();
+
+let ptr = null, raf = 0;
+addEventListener("pointermove", e => { ptr = { x: e.clientX, y: e.clientY }; if (!raf) raf = requestAnimationFrame(look); });
+document.addEventListener("pointerleave", () => { ptr = null; if (!raf) raf = requestAnimationFrame(look); });
+function look() {
+  raf = 0;
+  document.querySelectorAll(".m").forEach(el => {
+    if (!ptr) { el.style.setProperty("--lx", 0); el.style.setProperty("--ly", 0); return; }
+    const r = el.getBoundingClientRect();
+    const dx = ptr.x - (r.left + r.width / 2), dy = ptr.y - (r.top + r.height / 2);
+    const k = Math.max(220, Math.hypot(dx, dy));
+    el.style.setProperty("--lx", (dx / k).toFixed(3)); el.style.setProperty("--ly", (dy / k).toFixed(3));
+  });
+}
+
+const qs = new URLSearchParams(location.search);
+if (qs.get("state")) { setState(qs.get("state")); } else { render(); startDemo(); }
+</script>
+</body>
+</html>
