@@ -243,6 +243,27 @@ def _app(t: str) -> Route | None:
     return Route("launch_or_focus", {"app": app}, "") if app else None
 
 
+_BROWSER = (
+    (r"(?:open )?(?:(?:a )?new|another) (?:browser )?tab", "new"),
+    (r"(?:(?:switch|go|move) to )?(?:the )?next (?:browser )?tab", "next"),
+    (r"(?:(?:switch|go|move) to )?(?:the )?previous (?:browser )?tab", "previous"),
+    (r"(?:reload|refresh)(?: (?:(?:the|this|current) )?(?:browser |web )?(?:page|tab))?", "reload"),
+    (r"go back(?: one page| (?:in|on) the browser)?", "back"),
+    (r"go forward(?: one page| (?:in|on) the browser)?", "forward"),
+)
+
+
+def _browser(t: str) -> Route | None:
+    for pattern, action in _BROWSER:
+        if re.fullmatch(pattern, t):
+            from omi.tools.hyprland import focused_browser_address
+
+            if "browser" in t or focused_browser_address():
+                return Route("browser_tab", {"action": action})
+            return None
+    return None
+
+
 _FULLSCREEN = re.compile(
     r"(?:toggle |go |make (?:it |this |this window |the window )?|exit |leave |enter )?full ?screen(?: mode)?")
 _SCREENSHOT = re.compile(r"(?:take |grab |capture |make )?(?:a )?screen ?shot|capture the screen")
@@ -273,7 +294,7 @@ def route(text: str) -> Route | None:
         return Route("lock_screen", {}, "")
     if _CLIPBOARD.fullmatch(t):
         return Route("clipboard_get", {}, "")
-    for fn in (_volume, _workspace, _media, _app):
+    for fn in (_volume, _workspace, _media, _browser, _app):
         if (r := fn(t)) is not None:
             return r
     return None

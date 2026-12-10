@@ -28,7 +28,7 @@ def test_registry_has_every_tool():
     names = set(build_registry(Config()).tools)
     assert names == {
         "launch_or_focus", "list_windows", "active_window", "focus_window", "close_window", "switch_workspace",
-        "move_window_to_workspace", "toggle_fullscreen", "type_text", "press_keys", "media", "volume",
+        "move_window_to_workspace", "toggle_fullscreen", "browser_tab", "type_text", "press_keys", "media", "volume",
         "clipboard_get", "clipboard_set", "screenshot", "notify", "open_url", "current_time", "lock_screen",
         "power", "omarchy", "screen_info", "capture_screen", "ui_inspect", "ui_action",
         "mouse_move", "mouse_click", "mouse_scroll", "point_at", "highlight_window",
@@ -54,6 +54,7 @@ async def test_dry_run_every_state_changing_tool():
     args = {
         "launch_or_focus": {"app": "spotify"}, "focus_window": {"query": "foot"}, "close_window": {"query": "foot"},
         "switch_workspace": {"n": 2}, "move_window_to_workspace": {"n": 2}, "toggle_fullscreen": {},
+        "browser_tab": {"action": "new"},
         "type_text": {"text": "hi"}, "press_keys": {"combo": "ctrl+t"}, "media": {"action": "play_pause"},
         "volume": {"action": "up"}, "clipboard_set": {"text": "x"}, "screenshot": {}, "notify": {"title": "t"},
         "open_url": {"url": "https://example.com"}, "lock_screen": {}, "power": {"action": "suspend"},
@@ -105,13 +106,41 @@ CLIENTS = [
 ]
 
 
-def test_window_matching():
+def test_window_matching(monkeypatch):
+    monkeypatch.setitem(omarchy._ALIASES, "browser", lambda: omarchy.App("browser", ("chromium",), ()))
     assert hyprland.find_window(CLIENTS, "terminal")["address"] == "0x2"
     assert hyprland.find_window(CLIENTS, "files")["address"] == "0x4"
     assert hyprland.find_window(CLIENTS, "browser")["address"] == "0x1"
     assert hyprland.find_window(CLIENTS, "youtube")["address"] == "0x3"  # the webapp, not the tab
     assert hyprland.find_window(CLIENTS, "notes")["address"] == "0x2"
     assert hyprland.find_window(CLIENTS, "slack") is None
+
+
+async def test_browser_tab_targets_the_focused_browser(monkeypatch):
+    sent = []
+
+    def fake(msg, timeout=1.0):
+        sent.append(msg)
+        if msg == "j/activewindow":
+            return json.dumps(CLIENTS[0])
+        return "ok"
+
+    monkeypatch.setattr(hyprland, "request", fake)
+    result = await build_registry(Config()).call("browser_tab", {"action": "new"})
+    assert result.ok
+    assert sent == [
+        "j/activewindow",
+        'dispatch hl.dsp.send_shortcut({ mods = "CTRL", key = "t", window = "address:0x1" })',
+    ]
+
+
+@pytest.mark.parametrize("window", [{}, CLIENTS[1], CLIENTS[2]])
+async def test_browser_tab_ignores_other_windows(window, monkeypatch):
+    monkeypatch.setattr(hyprland, "hypr_query", lambda query: window)
+    monkeypatch.setattr(hyprland, "resolve_app", lambda name: omarchy.App(name, ("chromium",), ()))
+    monkeypatch.setattr(hyprland, "send_first_ok", lambda commands: pytest.fail("Sent keys to another app"))
+    result = await hyprland.browser_tab("next")
+    assert not result.ok
 
 
 async def test_workspace_falls_back_to_legacy(monkeypatch):

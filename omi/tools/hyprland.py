@@ -81,6 +81,13 @@ def build_fullscreen() -> list[str]:
     return ['dispatch hl.dsp.window.fullscreen({ mode = "fullscreen" })', "dispatch fullscreen 0"]
 
 
+def build_send_shortcut(address: str, mods: str, key: str) -> list[str]:
+    return [
+        f'dispatch hl.dsp.send_shortcut({{ mods = "{mods}", key = "{key}", window = "address:{address}" }})',
+        f"dispatch sendshortcut {mods},{key},address:{address}",
+    ]
+
+
 def _check_workspace(n: Any) -> int:
     n = int(n)
     if not 1 <= n <= 10:
@@ -203,6 +210,47 @@ async def toggle_fullscreen() -> ToolResult:
     return ToolResult(ok, "Toggled full screen." if ok else "Hyprland refused.")
 
 
+_BROWSER_CLASSES = {
+    "chromium", "org.chromium.chromium", "google-chrome", "com.google.chrome",
+    "firefox", "org.mozilla.firefox",
+}
+_BROWSER_SHORTCUTS = {
+    "new": ("CTRL", "t", "New tab."),
+    "next": ("CTRL", "Next", "Next tab."),
+    "previous": ("CTRL", "Prior", "Previous tab."),
+    "reload": ("CTRL", "r", "Refresh."),
+    "back": ("ALT", "Left", "Back."),
+    "forward": ("ALT", "Right", "Forward."),
+}
+
+
+def focused_browser_address() -> str | None:
+    try:
+        window = hypr_query("activewindow") or {}
+    except (OSError, ValueError):
+        return None
+    address = window.get("address") or ""
+    if not re.fullmatch(r"0x[0-9a-fA-F]+", address):
+        return None
+    klass = (window.get("class") or window.get("initialClass") or "").lower()
+    if klass in _BROWSER_CLASSES:
+        return address
+    default = resolve_app("browser")
+    return address if default and klass in default.classes else None
+
+
+async def browser_tab(action: str) -> ToolResult:
+    shortcut = _BROWSER_SHORTCUTS.get(action)
+    if shortcut is None:
+        return ToolResult(False, "I don't know that browser command.")
+    address = focused_browser_address()
+    if address is None:
+        return ToolResult(False, "Bring a browser window to the front first.")
+    mods, key, reply = shortcut
+    ok, _ = send_first_ok(build_send_shortcut(address, mods, key))
+    return ToolResult(ok, reply if ok else "I couldn't send the shortcut to the browser.")
+
+
 def tools() -> list[Tool]:
     def obj(props: dict | None = None, required: list[str] | None = None) -> dict:
         return {"type": "object", "properties": props or {}, "required": required or []}
@@ -225,4 +273,7 @@ def tools() -> list[Tool]:
              obj({"n": ws}, ["n"]), "reversible", move_window_to_workspace),
         Tool("toggle_fullscreen", "Make the focused window full screen, or back.", obj(), "reversible",
              toggle_fullscreen),
+        Tool("browser_tab", "Open or switch tabs, reload, or go back or forward in the focused browser window.",
+             obj({"action": {"type": "string", "enum": list(_BROWSER_SHORTCUTS)}}, ["action"]),
+             "reversible", browser_tab),
     ]

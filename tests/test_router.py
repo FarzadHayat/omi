@@ -120,6 +120,27 @@ def test_negative(text):
     assert route(text) is None
 
 
+@pytest.mark.parametrize(("text", "action"), [
+    ("Hey Omi, open a new tab please", "new"),
+    ("Open another tab", "new"),
+    ("Next tab", "next"),
+    ("Switch to the previous tab", "previous"),
+    ("Refresh this page", "reload"),
+    ("Go back", "back"),
+    ("Go forward one page", "forward"),
+])
+def test_browser_commands(text, action, monkeypatch):
+    monkeypatch.setattr("omi.tools.hyprland.focused_browser_address", lambda: "0xab")
+    assert route(text) == Route("browser_tab", {"action": action})
+
+
+def test_tab_commands_in_other_apps(monkeypatch):
+    monkeypatch.setattr("omi.tools.hyprland.focused_browser_address", lambda: None)
+    assert route("next tab") is None
+    assert route("go back") is None
+    assert route("next browser tab") == Route("browser_tab", {"action": "next"})
+
+
 def test_table_sizes():
     assert len(POSITIVE) >= 40 and len(NEGATIVE) >= 30
 
