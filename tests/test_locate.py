@@ -70,3 +70,41 @@ async def test_point_to_says_when_it_cannot_see_it(tmp_path, monkeypatch):
     monkeypatch.setattr(locate, "run", fake_run)
     res = await locate.point_to("the purple button")
     assert not res.ok and res.text == "I can't see the purple button on screen."
+
+
+@pytest.mark.asyncio
+async def test_look_at_screen_answers_the_question_from_a_screenshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(locate.shutil, "which", lambda _: "/usr/bin/claude")
+    monkeypatch.setattr(locate.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(gui, "_focused_monitor", lambda: {"width": 1920, "height": 1080, "scale": 1.0})
+    sent: list[bytes] = []
+
+    async def fake_run(argv, timeout=3.0, stdin=None):
+        if argv[0] == "grim":
+            Path(argv[-1]).write_bytes(b"jpeg")
+            return 0, "", ""
+        sent.append(stdin)
+        return 0, result_line("It's a post about a bankruptcy auction; it looks like a scam."), ""
+
+    monkeypatch.setattr(locate, "run", fake_run)
+    res = await locate.look_at_screen("Is this bankruptcy auction thing legit?")
+    assert res.ok and res.text == "It's a post about a bankruptcy auction; it looks like a scam."
+    msg = json.loads(sent[0])["message"]["content"]
+    assert msg[0]["type"] == "image" and "Is this bankruptcy auction thing legit?" in msg[1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_look_at_screen_says_when_it_gets_no_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(locate.shutil, "which", lambda _: "/usr/bin/claude")
+    monkeypatch.setattr(locate.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(gui, "_focused_monitor", lambda: {"width": 1920, "height": 1080, "scale": 1.0})
+
+    async def fake_run(argv, timeout=3.0, stdin=None):
+        if argv[0] == "grim":
+            Path(argv[-1]).write_bytes(b"jpeg")
+            return 0, "", ""
+        return 1, "", ""
+
+    monkeypatch.setattr(locate, "run", fake_run)
+    res = await locate.look_at_screen("what is this?")
+    assert not res.ok

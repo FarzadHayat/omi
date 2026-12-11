@@ -31,7 +31,7 @@ def test_registry_has_every_tool():
         "move_window_to_workspace", "toggle_fullscreen", "browser_tab", "type_text", "press_keys", "media", "volume",
         "clipboard_get", "clipboard_set", "screenshot", "notify", "open_url", "current_time", "lock_screen",
         "power", "omarchy", "screen_info", "capture_screen", "ui_inspect", "ui_action",
-        "mouse_move", "mouse_click", "mouse_scroll", "point_at", "point_to", "highlight_window",
+        "mouse_move", "mouse_click", "mouse_scroll", "point_at", "point_to", "look_at_screen", "highlight_window",
         "terminal_list", "terminal_read", "terminal_run", "terminal_open",
         "t3_threads", "t3_tasks", "t3_read", "t3_start", "t3_send", "t3_open",
     }
@@ -42,7 +42,7 @@ def test_safety_classes():
     assert {n for n, t in tools.items() if t.safety == "destructive"} == {"close_window", "power", "press_keys"}
     assert {n for n, t in tools.items() if t.safety == "read"} == {
         "list_windows", "active_window", "clipboard_get", "current_time",
-        "screen_info", "capture_screen", "ui_inspect", "point_at", "point_to", "highlight_window",
+        "screen_info", "capture_screen", "ui_inspect", "point_at", "point_to", "look_at_screen", "highlight_window",
         "terminal_list", "terminal_read", "t3_threads", "t3_tasks", "t3_read"}
     for t in tools.values():
         assert t.description and "\n" not in t.description and t.parameters["type"] == "object"

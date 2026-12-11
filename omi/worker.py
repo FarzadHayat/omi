@@ -50,7 +50,7 @@ def progress_phrase(tool: str) -> str:
         return "Using the browser"
     if tool.startswith("mcp__omi__"):
         name = tool.split("__", 2)[-1]
-        if name in ("capture_screen", "screen_info", "ui_inspect"):
+        if name in ("capture_screen", "screen_info", "ui_inspect", "look_at_screen"):
             return "Looking at the screen"
         if name in ("point_to", "point_at", "highlight_window"):
             return "Pointing it out"
@@ -59,7 +59,7 @@ def progress_phrase(tool: str) -> str:
         if name.startswith("t3_"):
             return "Using T3 Code"
         return "Using the computer"
-    if tool in ("capture_screen", "screen_info", "ui_inspect"):
+    if tool in ("capture_screen", "screen_info", "ui_inspect", "look_at_screen"):
         return "Looking at the screen"
     if tool in ("point_to", "point_at", "highlight_window"):
         return "Pointing it out"
