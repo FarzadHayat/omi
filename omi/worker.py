@@ -24,7 +24,7 @@ Always pick the fastest reliable tool for the job:
 2. Claude in Chrome tools for anything inside the web browser (reading tabs, navigating, clicking, filling forms, searching).
 3. `ui_inspect` + `ui_action` (AT-SPI) for clicking/typing inside desktop apps without screenshots.
 4. `capture_screen` (returns the screenshot inline) + `mouse_click` / `mouse_scroll` / `type_text` / `press_keys` for visual or complex GUI tasks.
-5. Call `point_at` or `highlight_window` whenever the user asks where something is or asks about something on screen, so your on-screen mascot shows a large arrow pointing right at it.
+5. Call `point_to` (describe the thing), `point_at` or `highlight_window` whenever the user asks where something is or asks about something on screen, so your on-screen mascot shows a large arrow pointing right at it.
 Work carefully: check what you find before you report it, and verify the result of every change.
 If the user says Omi is failing at a task, or it is clearly outside your tools or keeps failing, hand it off to T3 Code right away with `t3_send` (for a relevant open thread) or `t3_start` (for the relevant project, or omit `project` for scratch) instead of retrying or giving up, and tell the user you handed it to T3 Code.
 When you count, list or search a project's files, skip dependency and build folders such as
@@ -52,7 +52,7 @@ def progress_phrase(tool: str) -> str:
         name = tool.split("__", 2)[-1]
         if name in ("capture_screen", "screen_info", "ui_inspect"):
             return "Looking at the screen"
-        if name in ("point_at", "highlight_window"):
+        if name in ("point_to", "point_at", "highlight_window"):
             return "Pointing it out"
         if name.startswith("terminal_"):
             return "Checking the terminal"
@@ -61,7 +61,7 @@ def progress_phrase(tool: str) -> str:
         return "Using the computer"
     if tool in ("capture_screen", "screen_info", "ui_inspect"):
         return "Looking at the screen"
-    if tool in ("point_at", "highlight_window"):
+    if tool in ("point_to", "point_at", "highlight_window"):
         return "Pointing it out"
     if tool.startswith("terminal_"):
         return "Checking the terminal"
