@@ -8,8 +8,8 @@ import qs.Ui
 
 // Floating on-screen Omi companion: pops up when you interact with Omi, shows a live
 // speech bubble of what Omi is saying, and, when asked about something on screen, stays
-// anchored in the bottom-right corner and shows a large arrow pointing at the target
-// (plus a spotlight ring around it).
+// anchored in the bottom-right corner and draws a trail to the target, a frame around
+// it and a label, in the style of the picked mascot (ScreenPointer.qml).
 // Click-through everywhere except interactive confirm buttons.
 Item {
   id: root
@@ -74,7 +74,6 @@ Item {
   readonly property string bubbleHeadline: {
     if (confirm) return confirm.question
     if (tuneShown) return service.tuneText
-    if (mascot && mascot.label !== "") return mascot.label
     if (liveSpeech !== "") return liveSpeech
     if (phase === "listening") return strings.t("state.listening") + "…"
     if (phase === "thinking") return strings.t("state.thinking") + "…"
@@ -99,30 +98,10 @@ Item {
     readonly property real mascotSize: Style.space(58)
     readonly property real bubbleGap: Style.space(12)
 
-    // Only animate the spotlight ring once the fullscreen window is revealed and settled,
-    // so nothing flies in from the unconfigured window size on first appearance.
-    property bool animateMotion: false
-
-    onContentRevealedChanged: {
-      if (!contentRevealed) {
-        animateMotion = false
-        if (spotlightXAnim.running) spotlightXAnim.complete()
-        if (spotlightYAnim.running) spotlightYAnim.complete()
-        if (spotlightWAnim.running) spotlightWAnim.complete()
-        if (spotlightHAnim.running) spotlightHAnim.complete()
-      } else {
-        Qt.callLater(function() {
-          if (overlay.contentRevealed) overlay.animateMotion = true
-        })
-      }
-    }
-
     // Target point when Omi is pointing/moving on screen. Omi itself never moves.
     readonly property bool hasTarget: root.mascot !== null
     readonly property real targetX: hasTarget ? Math.max(12, Math.min(screenW - 12, root.mascot.x)) : 0
     readonly property real targetY: hasTarget ? Math.max(12, Math.min(screenH - 12, root.mascot.y)) : 0
-    readonly property real targetW: hasTarget && root.mascot.w > 0 ? Math.min(root.mascot.w, screenW - 24) : Style.space(44)
-    readonly property real targetH: hasTarget && root.mascot.h > 0 ? Math.min(root.mascot.h, screenH - 24) : Style.space(44)
 
     // Omi stays anchored in the bottom-right corner; the bubble sits to its left.
     readonly property real mascotX: screenW - margin - mascotSize
@@ -140,119 +119,23 @@ Item {
     // Scale gaze softly with distance so nearby cursor movements feel playful and natural.
     readonly property real gazeScale: hasTarget ? 1.0 : Math.min(1.0, dist / 240.0)
 
-    // ---- Spotlight ring / region highlight at pointed target ----
-    Rectangle {
-      id: spotlight
-      visible: overlay.hasTarget && root.mascot.action === "point"
-      x: Math.max(4, Math.min(overlay.screenW - width - 4, overlay.targetX - width / 2))
-      y: Math.max(4, Math.min(overlay.screenH - height - 4, overlay.targetY - height / 2))
-      width: Math.max(Style.space(38), overlay.targetW)
-      height: Math.max(Style.space(38), overlay.targetH)
-      radius: root.mascot && root.mascot.w > 60 ? Style.cornerRadius : width / 2
-      color: Util.alpha(Commons.Color.accent, 0.10)
-      border.width: Math.max(2, Style.space(2))
-      border.color: Commons.Color.accent
-
-      property bool animateMove: false
-      onVisibleChanged: {
-        if (!visible) {
-          animateMove = false
-          if (spotlightXAnim.running) spotlightXAnim.complete()
-          if (spotlightYAnim.running) spotlightYAnim.complete()
-          if (spotlightWAnim.running) spotlightWAnim.complete()
-          if (spotlightHAnim.running) spotlightHAnim.complete()
-        } else {
-          Qt.callLater(function() {
-            if (spotlight.visible && overlay.contentRevealed) spotlight.animateMove = true
-          })
-        }
-      }
-
-      Behavior on x { enabled: overlay.animateMotion && spotlight.animateMove; NumberAnimation { id: spotlightXAnim; duration: Style.duration(220); easing.type: Easing.OutCubic } }
-      Behavior on y { enabled: overlay.animateMotion && spotlight.animateMove; NumberAnimation { id: spotlightYAnim; duration: Style.duration(220); easing.type: Easing.OutCubic } }
-      Behavior on width { enabled: overlay.animateMotion && spotlight.animateMove; NumberAnimation { id: spotlightWAnim; duration: Style.duration(220); easing.type: Easing.OutCubic } }
-      Behavior on height { enabled: overlay.animateMotion && spotlight.animateMove; NumberAnimation { id: spotlightHAnim; duration: Style.duration(220); easing.type: Easing.OutCubic } }
-
-      SequentialAnimation on opacity {
-        running: spotlight.visible && !Style.reduceMotion
-        loops: Animation.Infinite
-        NumberAnimation { from: 0.95; to: 0.45; duration: Style.duration(750); easing.type: Easing.InOutSine }
-        NumberAnimation { from: 0.45; to: 0.95; duration: Style.duration(750); easing.type: Easing.InOutSine }
-      }
-    }
-
-    // ---- Large arrow from Omi to the target ----
-    Canvas {
-      id: pointerCanvas
+    // ---- Trail, frame, action mark and label at the target (styled per mascot) ----
+    ScreenPointer {
+      id: pointer
       objectName: "omiPointerArrow"
       anchors.fill: parent
-      visible: overlay.hasTarget
-      readonly property real shaftWidth: Style.space(14)
-      readonly property real headLength: Style.space(52)
-      readonly property real headWidth: Style.space(52)
-      // True when the target is far enough from Omi for an arrow to be drawn.
-      readonly property bool drawn: overlay.hasTarget && overlay.dist > overlay.mascotSize * 0.62 + headLength + Style.space(24)
-
-      onPaint: {
-        var ctx = getContext("2d")
-        ctx.reset()
-        if (!visible || !drawn) return
-        var sx = overlay.omiCenterX
-        var sy = overlay.omiCenterY
-        var ux = (overlay.targetX - sx) / overlay.dist
-        var uy = (overlay.targetY - sy) / overlay.dist
-        // Stop at the edge of the spotlight ring so the tip touches the target, not its centre.
-        var ringRadius = Math.min(Math.max(Style.space(38), Math.max(overlay.targetW, overlay.targetH)) / 2, overlay.dist * 0.4)
-        var x1 = sx + ux * (overlay.mascotSize * 0.62)
-        var y1 = sy + uy * (overlay.mascotSize * 0.62)
-        var tipX = overlay.targetX - ux * (ringRadius + Style.space(6))
-        var tipY = overlay.targetY - uy * (ringRadius + Style.space(6))
-        var baseX = tipX - ux * headLength
-        var baseY = tipY - uy * headLength
-        // Perpendicular unit vector.
-        var px = -uy
-        var py = ux
-        var sw = shaftWidth / 2
-        var hw = headWidth / 2
-        ctx.beginPath()
-        ctx.moveTo(x1 + px * sw, y1 + py * sw)
-        ctx.lineTo(baseX + px * sw, baseY + py * sw)
-        ctx.lineTo(baseX + px * hw, baseY + py * hw)
-        ctx.lineTo(tipX, tipY)
-        ctx.lineTo(baseX - px * hw, baseY - py * hw)
-        ctx.lineTo(baseX - px * sw, baseY - py * sw)
-        ctx.lineTo(x1 - px * sw, y1 - py * sw)
-        ctx.closePath()
-        ctx.fillStyle = Commons.Color.accent
-        ctx.fill()
-        ctx.lineJoin = "round"
-        ctx.lineWidth = Math.max(2, Style.space(3))
-        ctx.strokeStyle = Commons.Color.background
-        ctx.stroke()
-      }
-
-      onDrawnChanged: requestPaint()
-      onVisibleChanged: requestPaint()
-      onWidthChanged: requestPaint()
-      onHeightChanged: requestPaint()
-
-      Connections {
-        target: overlay
-        function onTargetXChanged() { pointerCanvas.requestPaint() }
-        function onTargetYChanged() { pointerCanvas.requestPaint() }
-        function onTargetWChanged() { pointerCanvas.requestPaint() }
-        function onTargetHChanged() { pointerCanvas.requestPaint() }
-        function onHasTargetChanged() { pointerCanvas.requestPaint() }
-        function onMascotXChanged() { pointerCanvas.requestPaint() }
-        function onMascotYChanged() { pointerCanvas.requestPaint() }
-      }
-
-      SequentialAnimation on opacity {
-        running: pointerCanvas.visible && !Style.reduceMotion
-        loops: Animation.Infinite
-        NumberAnimation { from: 1.0; to: 0.7; duration: Style.duration(650); easing.type: Easing.InOutSine }
-        NumberAnimation { from: 0.7; to: 1.0; duration: Style.duration(650); easing.type: Easing.InOutSine }
-      }
+      persona: mascotAvatar.look
+      target: root.mascot
+      live: overlay.contentRevealed
+      strings: root.strings
+      originX: overlay.omiCenterX
+      originY: overlay.omiCenterY
+      originRadius: overlay.mascotSize * 0.62
+      foreground: Commons.Color.popups.text
+      accent: Commons.Color.accent
+      urgent: Commons.Color.urgent
+      warm: Commons.Color.warning
+      background: Commons.Color.background
     }
 
     // ---- Speech Bubble Card (anchored beside Omi; grows upward/leftward without moving Omi) ----

@@ -93,4 +93,7 @@ WEB_AUDIO_HEADER = "<II"  # struct format: sample rate, seq
 
 COMMANDS = ("say", "wav", "ptt_start", "ptt_stop", "stop", "call_start", "call_stop", "call_check", "call_setup", "confirm", "ask_confirm", "tool", "mascot",
             "overlay", "status", "set", "subscribe")
+# What the on-screen Omi shows at a spot (mascot command and event): point at it,
+# follow a cursor move, click it, type into it or scroll it; clear removes it.
+MASCOT_ACTIONS = ("point", "move", "click", "type", "scroll", "clear")
 EVENTS = ("state", "voice_call", "transcript", "speech", "tool", "confirm_request", "progress", "mascot", "overlay", "cursor", "wake", "settings", "timing")

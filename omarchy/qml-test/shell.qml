@@ -86,7 +86,15 @@ ShellRoot {
     interval: 100
     repeat: true
     running: true
+    // Simulated key presses process events, so this can fire again mid-step;
+    // a step must run once.
+    property bool inStep: false
     onTriggered: {
+      if (inStep) return
+      inStep = true
+      try { runStep() } finally { inStep = false }
+    }
+    function runStep() {
       var h = shell.omi
       if (shell.step === 0 && h.confirm !== null) {
         shell.check("connected", h.connected)

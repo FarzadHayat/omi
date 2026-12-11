@@ -8,6 +8,8 @@
   "state.speaking": "Speaking",
   "state.acting": "Working",
   "state.confirming": "Waiting for your answer",
+  "pointer.clicking": "Clicking %1",
+  "pointer.typing": "Typing in %1",
   "call.connecting": "Connecting to ElevenLabs",
   "call.active": "ElevenLabs call active",
   "call.ending": "Ending call",

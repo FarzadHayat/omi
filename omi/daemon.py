@@ -41,7 +41,7 @@ from omi.config import Config
 from omi.elevenlabs import SendText
 from omi.events import State
 from omi.memory.store import redact
-from omi.protocol import COMMANDS
+from omi.protocol import COMMANDS, MASCOT_ACTIONS
 from omi.session import Session, transcript
 from omi.stt import available_stt_engines
 from omi.stt.base import SAMPLE_RATE
@@ -793,8 +793,8 @@ class Daemon:
             return {"ok": True, "result": {"ok": res.ok, "text": res.text}}
         if cmd == "mascot":
             action = str(req.get("action") or "point")
-            if action not in ("point", "move", "clear"):
-                raise RequestError("mascot action must be point, move or clear")
+            if action not in MASCOT_ACTIONS:
+                raise RequestError("mascot action must be " + ", ".join(MASCOT_ACTIONS[:-1]) + " or clear")
             ev: dict[str, Any] = {"event": "mascot", "action": action}
             if action != "clear":
                 ev["x"] = int(req.get("x", 0))
@@ -803,6 +803,8 @@ class Daemon:
                 ev["h"] = max(0, int(req.get("h", 0)))
                 ev["label"] = str(req.get("label") or "")[:140]
                 ev["duration"] = max(1, min(int(req.get("duration", 8)), 30))
+                if action == "scroll":
+                    ev["dy"] = -1 if int(req.get("dy", -1)) < 0 else 1
             await self.broadcast(ev)
             return {"ok": True}
         if cmd == "overlay":

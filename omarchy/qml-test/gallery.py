@@ -1,6 +1,7 @@
 """Render every mascot look in every phase to a PNG, offscreen (see gallery.qml).
 
     python3 omarchy/qml-test/gallery.py [out.png] [--only owl,cat] [--light] [--hero speaking]
+    python3 omarchy/qml-test/gallery.py pointers.png --pointers   (see pointer-gallery.qml)
 """
 
 import argparse
@@ -21,14 +22,15 @@ def main() -> int:
     ap.add_argument("--only", default="")
     ap.add_argument("--light", action="store_true")
     ap.add_argument("--hero", default="idle")
-    ap.add_argument("--delay", default="1200")
+    ap.add_argument("--delay", default="1600")
+    ap.add_argument("--pointers", action="store_true", help="how each look points, clicks, types and scrolls")
     args = ap.parse_args()
     out = Path(args.out).resolve()
     with tempfile.TemporaryDirectory(prefix="omi-gallery-") as tmp:
         cfg = Path(tmp) / "cfg"
         shutil.copytree(SHELL / "Commons", cfg / "Commons")
         shutil.copytree(HERE.parent / "plugin", cfg / "plugin")
-        shutil.copy(HERE / "gallery.qml", cfg / "shell.qml")
+        shutil.copy(HERE / ("pointer-gallery.qml" if args.pointers else "gallery.qml"), cfg / "shell.qml")
         run = Path(tmp) / "run"
         run.mkdir(mode=0o700)
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE")}

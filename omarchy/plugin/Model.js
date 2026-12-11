@@ -38,7 +38,7 @@ function confirmOf(msg) {
 function mascotOf(msg) {
   if (!msg || typeof msg.action !== "string") return null
   if (msg.action === "clear") return null
-  if (msg.action !== "point" && msg.action !== "move") return null
+  if (["point", "move", "click", "type", "scroll"].indexOf(msg.action) < 0) return null
   var x = Number(msg.x)
   var y = Number(msg.y)
   if (!isFinite(x) || !isFinite(y)) return null
@@ -52,7 +52,8 @@ function mascotOf(msg) {
     w: Math.round(w),
     h: Math.round(h),
     label: clip(msg.label || "", 140),
-    duration: dur
+    duration: dur,
+    dy: Number(msg.dy) > 0 ? 1 : -1  // scroll: -1 down, 1 up
   }
 }
 

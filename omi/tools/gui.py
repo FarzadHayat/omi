@@ -488,8 +488,8 @@ async def ui_action(index: int, action: str = "click", text: str = "") -> ToolRe
     if el is None:
         return ToolResult(False, f"No element {index}. Call ui_inspect first.")
     cx, cy = el.x + el.w // 2, el.y + el.h // 2
-    await notify_mascot({"action": "point", "x": cx, "y": cy, "w": el.w, "h": el.h,
-                         "label": el.name[:40] or el.role, "duration": 4})
+    await notify_mascot({"action": "type" if action == "type" else "click", "x": cx, "y": cy,
+                         "w": el.w, "h": el.h, "label": el.name[:40] or el.role, "duration": 4})
     rc, out, err = await run(
         [SYS_PYTHON, "-c", _ATSPI_ACT_SCRIPT, json.dumps(el.path), action, text],
         timeout=5.0,
@@ -530,7 +530,7 @@ async def mouse_move(x: int, y: int) -> ToolResult:
 async def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> ToolResult:
     x, y = int(x), int(y)
     moved, move_err = send_first_ok(build_movecursor(x, y))
-    await notify_mascot({"action": "point", "x": x, "y": y, "w": 24, "h": 24, "label": "", "duration": 3})
+    await notify_mascot({"action": "click", "x": x, "y": y, "label": "", "duration": 3})
     if ydotool_available():
         if not moved:
             return ToolResult(False, f"Could not move cursor to {x}, {y}: {move_err or 'Hyprland refused'}.")
@@ -562,6 +562,7 @@ async def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> 
 async def mouse_scroll(x: int, y: int, dy: int = -3) -> ToolResult:
     x, y, dy = int(x), int(y), int(dy)
     moved, move_err = send_first_ok(build_movecursor(x, y))
+    await notify_mascot({"action": "scroll", "x": x, "y": y, "dy": dy, "duration": 3})
     if ydotool_available():
         if not moved:
             return ToolResult(False, f"Could not move cursor to {x}, {y}: {move_err or 'Hyprland refused'}.")
