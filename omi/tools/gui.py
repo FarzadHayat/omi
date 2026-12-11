@@ -31,6 +31,10 @@ from omi.tools.system import focused_is_terminal, run
 
 SYS_PYTHON = "/usr/bin/python"
 MAX_ELEMENTS = 100
+# Web pages nest controls deeply: X's Bookmark button sits 16 levels below Chrome's
+# app node. Walk deep, and cap the nodes visited instead so huge pages stay fast.
+MAX_DEPTH = 40
+MAX_NODES = 8000
 _DESTRUCTIVE_LABELS = re.compile(
     r"\b(delete|remove|erase|wipe|format|uninstall|destroy|send|submit|post|publish|"
     r"pay|purchase|buy|checkout|place order|confirm order|transfer|shut ?down|reboot|power ?off|sign out|log out)\b",
@@ -50,6 +54,7 @@ class UiElement:
     h: int
     actions: list[str]
     path: list[int]  # child index path from Atspi desktop root
+    context: str = ""  # name of the post, dialog or list item it sits in
 
 
 _LAST_ELEMENTS: dict[int, UiElement] = {}
@@ -187,16 +192,84 @@ async def capture_screen(scale: float = 0.5) -> ToolResult:
 
 # --- AT-SPI semantic inspection & actions (runs via /usr/bin/python gi Atspi) ---
 
-_ATSPI_INSPECT_SCRIPT = r"""
+_ATSPI_HEADER = r"""
 import json, sys
 import gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
+"""
 
+# Shared by the AT-SPI scripts: turns what an app reports into logical desktop
+# coordinates. Pure Python apart from raw_extents, so tests can run it with fakes.
+# Each walk carries a transform (scale, x offset, y offset, clip), where
+# clip is the visible area in desktop coordinates (None when unknown).
+_ATSPI_COORDS = r"""
+def raw_extents(node):
+    ci = node.get_component_iface()
+    if not ci:
+        return None
+    e = ci.get_extents(Atspi.CoordType.SCREEN)
+    return (e.x, e.y, e.width, e.height)
+
+def frame_transform(frame, clients):
+    # On Wayland an app cannot know where its window is, so its frame says (0, 0)
+    # and everything inside is window-relative. Find the window by title and size.
+    try:
+        ext = raw_extents(frame)
+        name = frame.get_name() or ''
+    except Exception:
+        return (1.0, 0, 0, None)
+    if ext is None:
+        return (1.0, 0, 0, None)
+    if ext[0] == 0 and ext[1] == 0:
+        for c in clients:
+            if c['title'] and name.startswith(c['title']) and (c['w'], c['h']) == (ext[2], ext[3]):
+                return (1.0, c['x'], c['y'], (c['x'], c['y'], c['w'], c['h']))
+    return (1.0, 0, 0, ext if ext[2] > 0 and ext[3] > 0 else None)
+
+def document_transform(doc, xf):
+    # Chrome reports web page content in device pixels on a scaled monitor while
+    # the panel holding the page is in logical pixels; the ratio is the scale.
+    try:
+        own, parent = raw_extents(doc), raw_extents(doc.get_parent())
+    except Exception:
+        return xf
+    if not (own and parent and parent[2] > 0 and parent[3] > 0):
+        return xf
+    # The page only shows inside its panel; posts scrolled away stay in the tree.
+    clip = to_screen(parent, xf)
+    if own[2] > parent[2] * 1.05:
+        return (round(own[2] / parent[2], 2), xf[1], xf[2], clip)
+    return (*xf[:3], clip)
+
+def to_screen(ext, xf):
+    s, ox, oy = xf[:3]
+    return (round(ext[0] / s + ox), round(ext[1] / s + oy), round(ext[2] / s), round(ext[3] / s))
+
+def node_transform(node, role, depth, xf, clients):
+    # depth counts from the app node: its children are the top-level windows.
+    if depth == 1:
+        return frame_transform(node, clients)
+    if role == 'document web' and xf[0] == 1.0:
+        return document_transform(node, xf)
+    return xf
+
+def inside(rect, clip):
+    # Any overlap counts: a tall post scrolled half away can still be opened.
+    if clip is None:
+        return True
+    return (rect[0] < clip[0] + clip[2] and clip[0] < rect[0] + rect[2]
+            and rect[1] < clip[1] + clip[3] and clip[1] < rect[1] + rect[3])
+"""
+
+_ATSPI_INSPECT_SCRIPT = _ATSPI_HEADER + _ATSPI_COORDS + r"""
 app_filter = sys.argv[1].strip().lower()
 query = sys.argv[2].strip().lower()
 limit = int(sys.argv[3])
 win_x, win_y, win_w, win_h = map(int, sys.argv[4:8])
+max_depth, max_nodes = int(sys.argv[8]), int(sys.argv[9])
+clients = json.loads(sys.argv[10])
+words = query.split()
 
 INTERACTIVE = {
     'push button', 'toggle button', 'check box', 'radio button', 'menu item',
@@ -204,13 +277,19 @@ INTERACTIVE = {
     'password text', 'link', 'page tab', 'spin button', 'slider', 'list item',
     'tree item', 'table cell', 'icon', 'document web',
 }
+# Chrome gives plain text and images these; they do not make an element a control.
+PASSIVE_ACTIONS = {'clickAncestor', 'showContextMenu'}
+# Containers whose name tells identical buttons apart (every X post has a "Bookmark").
+CONTEXT_ROLES = {'article', 'dialog', 'alert', 'list item', 'table row', 'tree item', 'form'}
 
 desktop = Atspi.get_desktop(0)
 results = []
+visited = [0]
 
-def walk(node, app_name, path, depth):
-    if len(results) >= limit or depth > 14:
+def walk(node, app_name, path, depth, context, xf):
+    if len(results) >= limit or depth > max_depth or visited[0] >= max_nodes:
         return
+    visited[0] += 1
     try:
         role = node.get_role_name() or ''
         name = (node.get_name() or '').strip()
@@ -232,20 +311,21 @@ def walk(node, app_name, path, depth):
         pass
 
     rect = None
+    xf = node_transform(node, role, depth, xf, clients)
     try:
-        ci = node.get_component_iface()
-        if ci:
-            ext = ci.get_extents(Atspi.CoordType.SCREEN)
-            if ext.width > 0 and ext.height > 0:
-                rect = (int(ext.x), int(ext.y), int(ext.width), int(ext.height))
+        ext = raw_extents(node)
+        if ext and ext[2] > 0 and ext[3] > 0:
+            rect = to_screen(ext, xf)
     except Exception:
         pass
 
-    keep = (role in INTERACTIVE or bool(actions)) and rect is not None
+    active = [a for a in actions if a not in PASSIVE_ACTIONS]
+    keep = (role in INTERACTIVE or bool(active)) and rect is not None and inside(rect, xf[3])
     if keep and name == '' and role not in ('text', 'entry', 'combo box'):
         keep = False
-    if keep and query and query not in name.lower() and query not in role.lower():
-        keep = False
+    if keep and words:
+        hay = f"{name} {role} {context}".lower()
+        keep = all(w in hay for w in words)
     if keep and win_w > 0 and win_h > 0 and not app_filter:
         cx, cy = rect[0] + rect[2] // 2, rect[1] + rect[3] // 2
         if not (win_x - 20 <= cx <= win_x + win_w + 20 and win_y - 20 <= cy <= win_y + win_h + 20):
@@ -259,7 +339,10 @@ def walk(node, app_name, path, depth):
             'x': rect[0], 'y': rect[1], 'w': rect[2], 'h': rect[3],
             'actions': actions,
             'path': path,
+            'context': context,
         })
+    if role in CONTEXT_ROLES and name:
+        context = name[:80]
 
     try:
         n = min(node.get_child_count(), 120)
@@ -271,7 +354,7 @@ def walk(node, app_name, path, depth):
         try:
             child = node.get_child_at_index(i)
             if child:
-                walk(child, app_name, path + [i], depth + 1)
+                walk(child, app_name, path + [i], depth + 1, context, xf)
         except Exception:
             continue
 
@@ -286,7 +369,7 @@ for idx in range(n_apps):
         continue
     if app_filter and app_filter not in aname.lower():
         continue
-    walk(app, aname, [idx], 0)
+    walk(app, aname, [idx], 0, '', (1.0, 0, 0, None))
 
 print(json.dumps(results))
 """
@@ -345,28 +428,28 @@ except Exception as exc:
 print(json.dumps({'ok': False, 'error': 'element has no AT-SPI action'}))
 """
 
-_ATSPI_HIT_SCRIPT = r"""
-import json, sys
-import gi
-gi.require_version('Atspi', '2.0')
-from gi.repository import Atspi
-
+_ATSPI_HIT_SCRIPT = _ATSPI_HEADER + _ATSPI_COORDS + r"""
 tx, ty = int(sys.argv[1]), int(sys.argv[2])
+max_depth, max_nodes = int(sys.argv[3]), int(sys.argv[4])
+clients = json.loads(sys.argv[5])
 desktop = Atspi.get_desktop(0)
 best = None
+visited = [0]
 
-def walk(node, depth):
+def walk(node, depth, xf):
     global best
-    if depth > 14:
+    if depth > max_depth or visited[0] >= max_nodes:
         return
+    visited[0] += 1
     try:
-        ci = node.get_component_iface()
-        if ci:
-            ext = ci.get_extents(Atspi.CoordType.SCREEN)
-            if ext.width > 0 and ext.height > 0 and ext.x <= tx <= ext.x + ext.width and ext.y <= ty <= ext.y + ext.height:
+        xf = node_transform(node, node.get_role_name() or '', depth, xf, clients)
+        ext = raw_extents(node)
+        if ext and ext[2] > 0 and ext[3] > 0:
+            x, y, w, h = to_screen(ext, xf)
+            if x <= tx <= x + w and y <= ty <= y + h:
+                area = w * h
                 ai = node.get_action_iface()
                 if ai and ai.get_n_actions() > 0:
-                    area = ext.width * ext.height
                     if best is None or area < best[0]:
                         best = (area, node, ai)
     except Exception:
@@ -379,7 +462,7 @@ def walk(node, depth):
         try:
             c = node.get_child_at_index(i)
             if c:
-                walk(c, depth + 1)
+                walk(c, depth + 1, xf)
         except Exception:
             continue
 
@@ -387,7 +470,7 @@ for i in range(desktop.get_child_count()):
     try:
         a = desktop.get_child_at_index(i)
         if a:
-            walk(a, 0)
+            walk(a, 0, (1.0, 0, 0, None))
     except Exception:
         continue
 
@@ -404,11 +487,26 @@ def _atspi_available() -> bool:
     return Path(SYS_PYTHON).is_file()
 
 
+def _window_list() -> str:
+    """Hyprland windows as JSON for the AT-SPI scripts, which place window-relative apps."""
+    try:
+        clients = hypr_query("clients") or []
+    except (OSError, ValueError):
+        clients = []
+    rows = []
+    for c in clients:
+        at, size = c.get("at") or [0, 0], c.get("size") or [0, 0]
+        rows.append({"title": str(c.get("title") or ""), "x": int(at[0]), "y": int(at[1]),
+                     "w": int(size[0]), "h": int(size[1])})
+    return json.dumps(rows)
+
+
 def _format_elements(elements: list[UiElement]) -> str:
     if not elements:
         return "No matching interactive UI elements found."
     lines = [
         f"[{e.index}] {e.role} \"{e.name}\" @({e.x},{e.y},{e.w},{e.h})"
+        + (f" in \"{e.context}\"" if e.context else "")
         for e in elements
     ]
     return f"Found {len(elements)} elements:\n" + "\n".join(lines)
@@ -430,8 +528,8 @@ async def ui_inspect(app: str = "", query: str = "", max_elements: int = 50) -> 
             pass
     rc, out, err = await run(
         [SYS_PYTHON, "-c", _ATSPI_INSPECT_SCRIPT, app, query, str(limit),
-         str(win_x), str(win_y), str(win_w), str(win_h)],
-        timeout=6.0,
+         str(win_x), str(win_y), str(win_w), str(win_h), str(MAX_DEPTH), str(MAX_NODES), _window_list()],
+        timeout=8.0,
     )
     if rc != 0:
         return ToolResult(False, f"UI inspection failed: {(err or out).strip().splitlines()[-1] if (err or out).strip() else rc}")
@@ -453,6 +551,7 @@ async def ui_inspect(app: str = "", query: str = "", max_elements: int = 50) -> 
             h=int(row.get("h", 0)),
             actions=list(row.get("actions") or []),
             path=list(row.get("path") or []),
+            context=str(row.get("context", "")),
         )
         _LAST_ELEMENTS[i] = el
         items.append(el)
@@ -544,7 +643,8 @@ async def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> 
         return ToolResult(False, f"Click failed: {msg}")
     # Fallback without ydotool: try AT-SPI hit-test click at (x, y).
     if button == "left" and _atspi_available():
-        rc, out, _ = await run([SYS_PYTHON, "-c", _ATSPI_HIT_SCRIPT, str(x), str(y)], timeout=4.0)
+        rc, out, _ = await run([SYS_PYTHON, "-c", _ATSPI_HIT_SCRIPT, str(x), str(y),
+                                   str(MAX_DEPTH), str(MAX_NODES), _window_list()], timeout=4.0)
         if rc == 0:
             try:
                 res = json.loads(out)
@@ -620,7 +720,9 @@ def tools() -> list[Tool]:
         Tool("capture_screen", "Capture a screenshot of the screen and return the image with its path and logical coordinates.",
              _schema({"scale": {"type": "number", "minimum": 0.25, "maximum": 1.0}}),
              "read", capture_screen),
-        Tool("ui_inspect", "List visible interactive desktop UI elements with indices and screen coordinates (no screenshot needed).",
+        Tool("ui_inspect", "List visible interactive desktop UI elements with indices and screen coordinates (no screenshot needed). "
+             "query matches every word against the element's name, role and the post or dialog it sits in, "
+             "e.g. 'bookmark simone' for the Bookmark button on Simone's post.",
              _schema({"app": s, "query": s, "max_elements": i}), "read", ui_inspect),
         Tool("ui_action", "Click or type into an indexed element returned by ui_inspect.",
              _schema({"index": i, "action": {"type": "string", "enum": ["click", "type"]}, "text": s}, ["index"]),

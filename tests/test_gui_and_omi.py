@@ -148,6 +148,60 @@ def test_ui_action_safety_blocks_destructive_labels(monkeypatch):
     assert gui.ui_action_safety({"index": 2, "action": "click"}) == "destructive"
 
 
+class _FakeNode:
+    """Stands in for an AT-SPI node in the coordinate helpers."""
+
+    def __init__(self, ext, name="", parent=None):
+        self.ext, self.name, self.parent = ext, name, parent
+
+    def get_name(self):
+        return self.name
+
+    def get_parent(self):
+        return self.parent
+
+
+def _atspi_coords():
+    ns: dict = {}
+    exec(gui._ATSPI_COORDS, ns)
+    ns["raw_extents"] = lambda node: node.ext
+    return ns
+
+
+def test_atspi_coords_place_wayland_windows_and_scaled_web_pages():
+    c = _atspi_coords()
+    clients = [{"title": "Home / X - Google Chrome", "x": 12, "y": 38, "w": 1896, "h": 1030}]
+    # On Wayland Chrome's frame says (0, 0); its Hyprland window is at (12, 38).
+    frame = _FakeNode((0, 0, 1896, 1030), "Home / X - Google Chrome - Farzad")
+    xf = c["node_transform"](frame, "frame", 1, (1.0, 0, 0, None), clients)
+    assert xf == (1.0, 12, 38, (12, 38, 1896, 1030))
+    # The page reports device pixels (2x) inside a logical panel.
+    panel = _FakeNode((240, 81, 1656, 949))
+    doc = _FakeNode((480, 162, 3312, 1898), parent=panel)
+    xf = c["node_transform"](doc, "document web", 7, xf, clients)
+    assert xf == (2.0, 12, 38, (252, 119, 1656, 949))
+    # X's Bookmark button, as Chrome reports it, lands where it is on screen.
+    bookmark = c["to_screen"]((2406, 1324, 72, 72), xf)
+    assert bookmark == (1215, 700, 36, 36)
+    assert c["inside"](bookmark, xf[3])
+    # A post scrolled above the page is not visible.
+    assert not c["inside"](c["to_screen"]((2406, -250, 72, 72), xf), xf[3])
+
+
+def test_atspi_coords_trust_apps_that_know_their_position():
+    c = _atspi_coords()
+    frame = _FakeNode((100, 50, 800, 600), "Files")
+    assert c["node_transform"](frame, "frame", 1, (1.0, 0, 0, None), []) == (1.0, 0, 0, (100, 50, 800, 600))
+    doc = _FakeNode((100, 80, 800, 570), parent=_FakeNode((100, 80, 800, 570)))
+    xf = c["node_transform"](doc, "document web", 4, (1.0, 0, 0, None), [])
+    assert xf == (1.0, 0, 0, (100, 80, 800, 570))
+
+
+def test_ui_elements_name_the_post_they_belong_to():
+    el = gui.UiElement(0, "Chrome", "toggle button", "Bookmark", 1215, 700, 36, 36, ["press"], [0], "Kalshi BREAKING")
+    assert gui._format_elements([el]).endswith('[0] toggle button "Bookmark" @(1215,700,36,36) in "Kalshi BREAKING"')
+
+
 def test_chrome_mcp_safety_classification():
     assert safety.classify_claude_tool("mcp__claude-in-chrome__read_page", {})[0] == "allow"
     assert safety.classify_claude_tool("mcp__claude-in-chrome__tabs_context_mcp", {})[0] == "allow"

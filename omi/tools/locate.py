@@ -164,7 +164,8 @@ async def point_to(target: str, label: str = "", duration: int = 8) -> ToolResul
     cx, cy = round(x + w / 2), round(y + h / 2)
     shown = label or box["label"] or target
     await gui.point_at(cx, cy, label=shown, w=round(w), h=round(h), duration=duration)
-    return ToolResult(True, f"Pointing at {shown}.",
+    # The coordinates go in the text too: live calls only see a tool's text.
+    return ToolResult(True, f"Pointing at {shown}, center {cx}, {cy}.",
                       {"x": cx, "y": cy, "w": round(w), "h": round(h), "label": shown})
 
 

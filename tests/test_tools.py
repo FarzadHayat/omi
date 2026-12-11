@@ -188,6 +188,21 @@ def test_spoken_app_names():
         assert chromium.launch == ("uwsm-app", "--", "chromium.desktop")
 
 
+def test_last_word_of_app_name(tmp_path, monkeypatch):
+    apps = tmp_path / "applications"
+    apps.mkdir()
+    (apps / "google-chrome.desktop").write_text(
+        "[Desktop Entry]\nName=Google Chrome\nExec=google-chrome-stable\nStartupWMClass=google-chrome\n")
+    (apps / "foo.desktop").write_text("[Desktop Entry]\nName=Foo Viewer\nExec=foo\nStartupWMClass=foo\n")
+    monkeypatch.setattr(omarchy, "_data_dirs", lambda: [apps])
+    omarchy.desktop_index.cache_clear()
+    try:
+        assert omarchy.resolve_app("chrome").name == "Google Chrome"
+        assert omarchy.resolve_app("viewer") is None  # class "foo" does not carry it
+    finally:
+        omarchy.desktop_index.cache_clear()
+
+
 @pytest.mark.parametrize(("name", "meta", "want"), [
     ("theme-set", {}, "reversible"),
     ("theme-list", {}, "read"),

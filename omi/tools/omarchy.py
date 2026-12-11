@@ -309,6 +309,7 @@ def desktop_index() -> dict[str, App]:
     """Spoken key -> App for every visible installed .desktop file. User entries
     shadow system ones, as in the XDG spec."""
     index: dict[str, App] = {}
+    short: dict[str, list[App]] = {}
     seen: set[str] = set()
     for directory in _data_dirs():
         if not directory.is_dir():
@@ -329,6 +330,15 @@ def desktop_index() -> dict[str, App]:
             for key in keys:
                 if key and key not in index:
                     index[key] = app
+            # "Google Chrome" is also just "chrome": a multi-word name's last word
+            # counts when the window class carries it too (google-chrome).
+            words = _norm(entry.get("Name", "")).split()
+            if len(words) > 1 and len(words[-1]) > 2 and words[-1] not in _GENERIC:
+                if any(re.search(rf"(?<![a-z0-9]){re.escape(words[-1])}(?![a-z0-9])", c) for c in app.classes):
+                    short.setdefault(words[-1], []).append(app)
+    for key, apps in short.items():
+        if key not in index and len({a.name for a in apps}) == 1:
+            index[key] = apps[0]
     return index
 
 

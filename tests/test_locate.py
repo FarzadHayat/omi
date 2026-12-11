@@ -49,7 +49,7 @@ async def test_point_to_maps_screenshot_box_to_desktop_and_points(tmp_path, monk
     monkeypatch.setattr(locate, "run", fake_run)
     monkeypatch.setattr(gui, "point_at", fake_point_at)
     res = await locate.point_to("the search box")
-    assert res.ok and res.text == "Pointing at search box."
+    assert res.ok and res.text == "Pointing at search box, center 2800, 60."
     assert calls[0][:7] == ["grim", "-t", "jpeg", "-q", "82", "-s", "0.750"] and "DP-2" in calls[0]
     # 300/0.75 = 400 left, 960 wide -> center 880, plus the monitor's 1920 offset
     assert pointed == {"x": 2800, "y": 60, "w": 960, "h": 40, "label": "search box"}
