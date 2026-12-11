@@ -10,6 +10,7 @@ import os
 import shutil
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,7 +29,17 @@ HOST = "api.elevenlabs.io"
 CALL_PATH = "/v1/convai/conversation"
 CONNECT_TIMEOUT = 10.0
 SendText = Callable[[str], Awaitable[None]]
-Connected = Callable[[SendText], Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class CallLink:
+    """What Omi can send into a connected call."""
+
+    say: SendText  # the user's own words, shown in the transcript
+    notify: SendText  # news for the agent to pass on, such as a finished task; not shown as the user's words
+
+
+Connected = Callable[[CallLink], Awaitable[None]]
 Transcript = Callable[[str, str], Awaitable[None]]
 CallTool = Callable[[str, dict[str, Any]], Awaitable[ToolResult]]
 CLIENT_TOOL = "omi_desktop"
@@ -202,7 +213,13 @@ async def _stream(
             tools.heard_user = True
             await transcript("user", text)
 
-        await connected(send_text)
+        async def notify(text: str) -> None:
+            try:
+                await _send(ws, "user_message", text=text)
+            except (TimeoutError, WebSocketException) as exc:
+                raise CallError("Omi could not pass the news to the live call.") from exc
+
+        await connected(CallLink(send_text, notify))
         capture = asyncio.create_task(_send_audio(ws, mic, initial_audio))
         receive = asyncio.create_task(_receive_audio(ws, out, rate, transcript, tools, playback_speed))
         try:

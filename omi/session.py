@@ -328,6 +328,8 @@ class Session:
         self._stt_slots = asyncio.Semaphore(STT_SLOTS)
         self._narration: asyncio.Task[None] | None = None
         self._pending_done: list[str] = []
+        # A live call that can say a finished job's summary itself; True when it took it.
+        self.report_done: Callable[[str], Awaitable[bool]] | None = None
         self._last_progress = -1e9
         self._last_activity = monotonic()
         self._bg: set[asyncio.Task[Any]] = set()
@@ -875,18 +877,24 @@ class Session:
                         self._last_progress = monotonic()
                         self._narrate(ev.text)
                 elif isinstance(ev, WorkerDone):
-                    self._sfx("done" if ev.ok else "error")
                     await self._emit(
                         {"event": "progress", "text": ev.summary, "job_id": ev.job_id, "done": True, "ok": ev.ok}
                     )
-                    self._pending_done.append(ev.summary)
-                    self.history = (self.history + [{"role": "assistant", "content": ev.summary}])[-HISTORY_LIMIT:]
-                    self.transcript.append({"role": "assistant", "content": ev.summary})
-                    self._after_idle()
+                    await self.task_finished(ev.summary, ok=ev.ok)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("worker event stream failed")
+
+    async def task_finished(self, summary: str, ok: bool = True) -> None:
+        """Background work is done: a live call says it, or Omi does once nothing else is going on."""
+        self._sfx("done" if ok else "error")
+        if self.report_done is not None and await self.report_done(summary):
+            return  # the call says it, and its captions record it
+        self._pending_done.append(summary)
+        self.history = (self.history + [{"role": "assistant", "content": summary}])[-HISTORY_LIMIT:]
+        self.transcript.append({"role": "assistant", "content": summary})
+        self._after_idle()
 
     def _can_narrate(self) -> bool:
         return self.state is State.IDLE and self._turn is None and (self._narration is None or self._narration.done())

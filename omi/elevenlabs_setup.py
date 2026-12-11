@@ -14,6 +14,9 @@ TOOL_DESCRIPTION = "Run a local Omi action using the action list provided by the
 # ElevenLabs allows, and before it ends a call nobody is talking in (one check-in, then bye).
 TURN_TIMEOUT_S = 30
 SILENCE_END_S = 60
+# The agent's own hang-up, used when the conversation is clearly over (see CALL_ENDING
+# in the daemon). An empty description keeps ElevenLabs' tuned default.
+END_CALL = {"type": "system", "name": "end_call", "description": "", "params": {"system_tool_type": "end_call"}}
 CLIENT_EVENTS = ("audio", "interruption", "user_transcript", "agent_response", "agent_response_complete", "client_tool_call")
 
 
@@ -39,7 +42,8 @@ async def prepare_live_agent(agent_id: str, key_env: str) -> None:
                 "GET", agent_path, ["get", "--agent-id", agent_id],
                 query="{platform_settings: {auth: {enable_auth: platform_settings.auth.enable_auth}, "
                       "voice_override: platform_settings.overrides.conversation_config_override.tts.voice_id}, "
-                      "conversation_config: {agent: {prompt: {tool_ids: conversation_config.agent.prompt.tool_ids}}, "
+                      "conversation_config: {agent: {prompt: {tool_ids: conversation_config.agent.prompt.tool_ids, "
+                      "end_call: conversation_config.agent.prompt.built_in_tools.end_call}}, "
                       "conversation: {client_events: conversation_config.conversation.client_events}, "
                       "turn: {turn_timeout: conversation_config.turn.turn_timeout, "
                       "silence_end_call_timeout: conversation_config.turn.silence_end_call_timeout}}}",
@@ -54,10 +58,12 @@ async def prepare_live_agent(agent_id: str, key_env: str) -> None:
             turn = conversation.get("turn") or {}
             silence = {"turn_timeout": TURN_TIMEOUT_S, "silence_end_call_timeout": SILENCE_END_S}
             voice_override = bool(agent["platform_settings"].get("voice_override"))
-            if (tool not in attached or updated_events != events or not voice_override
+            can_hang_up = bool(conversation["agent"]["prompt"].get("end_call"))
+            if (tool not in attached or updated_events != events or not voice_override or not can_hang_up
                     or any(turn.get(k) != v for k, v in silence.items())):
                 payload = {"conversation_config": {
-                    "agent": {"prompt": {"tool_ids": list(dict.fromkeys([*attached, tool]))}},
+                    "agent": {"prompt": {"tool_ids": list(dict.fromkeys([*attached, tool])),
+                                         "built_in_tools": {"end_call": END_CALL}}},
                     "conversation": {"client_events": updated_events},
                     "turn": silence,
                 }, "platform_settings": {

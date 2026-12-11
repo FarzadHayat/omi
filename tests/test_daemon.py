@@ -1045,3 +1045,52 @@ async def test_a_call_shows_what_omi_is_doing(daemon, monkeypatch):
                     "voice": "speaking", "voice_done": "listening", "interrupted": "listening"}
     assert (await call(d, {"cmd": "stop"}))[-1]["ok"]
     assert d.session.state.value == "idle"
+
+
+
+async def test_finished_work_is_told_in_the_call_or_after_it(daemon, monkeypatch, tmp_path):
+    from omi import elevenlabs
+
+    d = daemon
+    told: list[str] = []
+    contexts = []
+    hang_up = asyncio.Event()
+
+    async def notify(text):
+        told.append(text)
+
+    async def run_call(agent_id, key_env, mic, out, *, connected, transcript, tool, context, initial_audio,
+                       playback_speed, voice_id, opening, heard_user=False):
+        contexts.append(context)
+        await connected(elevenlabs.CallLink(notify, notify))
+        await hang_up.wait()  # the agent decided the conversation was over
+
+    async def check_access(agent_id, key_env):
+        pass
+
+    monkeypatch.setattr(elevenlabs, "run_call", run_call)
+    monkeypatch.setattr(elevenlabs, "check_access", check_access)
+    monkeypatch.setattr("omi.daemon.is_user_client", lambda _: True)
+    d.config_path = tmp_path / "omi.toml"
+    d.call_mic = FakeAudioIn
+    await d.ready.wait()
+    assert (await call(d, {"cmd": "set", "key": "elevenlabs.agent_id", "value": "agent_fixture"}))[-1]["ok"]
+    assert (await call(d, {"cmd": "call_start"}))[-1]["ok"]
+    while d._call_link is None:
+        await asyncio.sleep(0.01)
+    assert "end_call" in contexts[0] and "Don't stay on the line" in contexts[0]
+
+    # Done while the call is open: the agent says it.
+    await d.session.task_finished("Found three old files.")
+    assert "Found three old files." in told[-1] and "Omi, not the user" in told[-1]
+    assert not d.session._pending_done
+
+    # The call ends; the next result waits for Omi's own voice instead.
+    hang_up.set()
+    while d.status()["voice_call"]["phase"] != "idle":
+        await asyncio.sleep(0.01)
+    assert d.session.report_done is None
+    spoken = []
+    monkeypatch.setattr(d.session, "_narrate", spoken.append)
+    await d.session.task_finished("The build passed.")
+    assert spoken == ["The build passed."] and len(told) == 1

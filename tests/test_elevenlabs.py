@@ -240,3 +240,37 @@ async def test_call_can_use_cli_login_without_a_key(monkeypatch, tmp_path):
     monkeypatch.delenv("TEST_KEY", raising=False)
     monkeypatch.setattr(elevenlabs.shutil, "which", lambda command: str(cli) if command == "elevenlabs" else None)
     assert await elevenlabs.check_access("agent_fixture", "TEST_KEY") is None
+
+
+
+async def test_call_passes_news_to_the_agent_without_a_caption(monkeypatch):
+    seen = []
+
+    async def agent(ws):
+        await ws.recv()
+        await ws.send(json.dumps({"type": "conversation_initiation_metadata", "conversation_initiation_metadata_event": {
+            "user_input_audio_format": "pcm_16000", "agent_output_audio_format": "pcm_16000"}}))
+        while True:
+            message = json.loads(await ws.recv())
+            if message.get("type") == "user_message":
+                seen.append(message)
+                return
+
+    captions = []
+
+    async def connected(link):
+        await link.notify("A task finished.")
+
+    async def transcript(role, text):
+        captions.append((role, text))
+
+    async with serve(agent, "127.0.0.1", 0) as server:
+        async def local_url(*args):
+            return f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+
+        monkeypatch.setattr(elevenlabs, "_signed_url", local_url)
+        async with asyncio.timeout(3):
+            await elevenlabs.run_call("agent_fixture", "TEST_KEY", Mic(), CaptureOut(speed=1000),
+                                      connected=connected, transcript=transcript)
+    assert seen == [{"type": "user_message", "text": "A task finished."}]
+    assert captions == []

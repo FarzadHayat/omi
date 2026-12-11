@@ -577,6 +577,19 @@ def describe_task(thread: dict, last_reply: str, now: float) -> dict:
             "state": state, "said": said, "link": thread.get("link", ""), "status": status}
 
 
+async def check_task(t3: str, thread_id: str, title: str = "", now: float | None = None) -> dict:
+    """One thread's state in plain words (see describe_task); "unknown" if it can't be read."""
+    import time
+
+    rc, out, err = await run(build_t3_read(t3, thread_id, 1), timeout=15.0)
+    data = _parse_json(out) if rc == 0 else None
+    if not isinstance(data, dict):
+        return {"id": thread_id, "title": title, "state": "unknown", "said": "I couldn't check it", "link": ""}
+    thread = data.get("thread") or data
+    replies = [m for m in data.get("messages") or [] if m.get("role") == "assistant"]
+    return describe_task(thread, str(replies[-1].get("text", "")) if replies else "", now or time.time())
+
+
 async def t3_tasks(path: Path | None = None) -> ToolResult:
     import asyncio
     import time
@@ -593,17 +606,7 @@ async def t3_tasks(path: Path | None = None) -> ToolResult:
     if not tasks:
         return ToolResult(True, "I haven't handed any tasks to T3 Code in the last day.", {"tasks": []})
 
-    async def check(task: dict) -> dict:
-        rc, out, err = await run(build_t3_read(t3, task["id"], 1), timeout=15.0)
-        data = _parse_json(out) if rc == 0 else None
-        if not isinstance(data, dict):
-            return {"id": task["id"], "title": task.get("title", ""), "state": "unknown",
-                    "said": "I couldn't check it", "link": ""}
-        thread = data.get("thread") or data
-        replies = [m for m in data.get("messages") or [] if m.get("role") == "assistant"]
-        return describe_task(thread, str(replies[-1].get("text", "")) if replies else "", now)
-
-    found = await asyncio.gather(*(check(t) for t in reversed(tasks)))
+    found = await asyncio.gather(*(check_task(t3, t["id"], t.get("title", ""), now) for t in reversed(tasks)))
     spoken = " ".join(f"{t['title']}: {t['said'].rstrip('.…')}." for t in found)
     n = len(found)
     return ToolResult(True, f"{n} task{'s' if n != 1 else ''} from today. {spoken}", {"tasks": found})
@@ -675,7 +678,7 @@ async def t3_send(thread: str, message: str, project: str = "") -> ToolResult:
     data = _parse_json(out)
     title = target.data.get("title")
     return ToolResult(True, f"Sent your message to {title}." if title else "Sent your message to T3 Code.",
-                      data if isinstance(data, dict) else {"raw": out})
+                      {**(data if isinstance(data, dict) else {"raw": out}), "threadId": thread_id})
 
 
 async def _thread_link(t3: str, thread: str) -> tuple[str | None, str]:
