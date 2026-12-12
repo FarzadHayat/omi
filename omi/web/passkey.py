@@ -430,20 +430,34 @@ class Passkeys:
         return code
 
     def take_code(self, code: Any, device: str) -> None:
-        """Use up the code waiting for this device (its own, else one from the CLI), or
-        raise. 5 wrong tries discard it."""
-        key: str | None = device if device in self._codes else None
-        pending = self._codes.get(key)
-        if pending is None or self.clock() > pending.expires:
-            self._codes.pop(key, None)
+        """Use up the matching code: this device's own or one from `omi phone pair`, so a
+        code typed from an SSH session works even after the phone asked for its own.
+        A wrong code counts against every code it was tried on; 5 discard one."""
+        now = self.clock()
+        keys = [k for k in (device, None) if k in self._codes]
+        for k in keys:
+            if now > self._codes[k].expires:
+                del self._codes[k]
+        live = [k for k in keys if k in self._codes]
+        if not live:
             raise AuthError("no pairing code is waiting; ask for a new one")
-        if not isinstance(code, str) or not hmac.compare_digest(code.replace(" ", "").encode(), pending.code.encode()):
-            pending.wrong += 1
-            if pending.wrong >= PAIR_WRONG_LIMIT:
-                del self._codes[key]
-                log.warning("phone pairing code discarded after %d wrong tries from %s", pending.wrong, device)
+        given = code.replace(" ", "").encode() if isinstance(code, str) else b""
+        matches = [k for k in live  # compare against all of them, so timing does not say which exists
+                   if hmac.compare_digest(given, self._codes[k].code.encode())]
+        if not matches:
+            for k in live:
+                pending = self._codes[k]
+                pending.wrong += 1
+                if pending.wrong >= PAIR_WRONG_LIMIT:
+                    del self._codes[k]
+                    log.warning("phone pairing code discarded after %d wrong tries from %s", pending.wrong, device)
             raise AuthError("wrong code")
-        del self._codes[key]
+        del self._codes[matches[0]]
+
+    def pc_code_waiting(self) -> bool:
+        """Whether a code from `omi phone pair` is still waiting."""
+        pending = self._codes.get(None)
+        return pending is not None and self.clock() <= pending.expires
 
     # credentials
     def credentials(self, login: str) -> list[str]:

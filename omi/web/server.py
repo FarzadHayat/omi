@@ -567,8 +567,9 @@ class WebClient:
                 try:
                     pk.new_code(self.device or "an unknown device")
                 except AuthError as exc:  # the rate limit; not a failed attempt
-                    self._send_auth(str(exc))
-                    return
+                    if not pk.pc_code_waiting():  # a code from `omi phone pair` can still be typed
+                        self._send_auth(str(exc))
+                        return
                 self._reply({"event": "pair", "phase": "code_sent"})
                 return
             if cmd == "pair":

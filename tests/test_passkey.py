@@ -741,6 +741,37 @@ async def test_phone_pair_over_the_socket_prints_a_code_that_works(d):
     await phone.close()
 
 
+async def test_a_terminal_code_works_after_the_phone_asked_for_its_own(d):
+    # Away from the PC: the phone taps Pair (a code pops up on the PC, unseen), and the
+    # user runs `omi phone pair` over SSH and types that code instead.
+    terminal = d.web.passkeys.new_code()
+    phone = await Phone.open(d)
+    await nth(phone, "auth")
+    for _ in range(4):  # past the rate limit, the phone still gets the code field
+        await phone.send({"cmd": "pair_request"})
+    await nth(phone, "pair", 3)
+    assert [e["phase"] for e in phone.kinds("pair")] == ["code_sent"] * 4
+    assert len(d.codes) == 2  # the per-device limit stopped the rest
+    await phone.send({"cmd": "pair", "code": terminal[:4] + " " + terminal[4:]})
+    assert (await nth(phone, "pair", 4))["phase"] == "register"
+    assert not d.web.passkeys.pc_code_waiting()
+    await phone.close()
+
+
+def test_a_wrong_code_counts_against_both_waiting_codes():
+    keys = pk.Passkeys(rp_id="localhost", lock_after_s=300, max_unlock_s=3600, notify=lambda c, dev: None)
+    terminal = keys.new_code()
+    own = keys.new_code("100.1.1.1")
+    for _ in range(4):
+        with pytest.raises(pk.AuthError, match="wrong code"):
+            keys.take_code("00000000" if "00000000" not in (terminal, own) else "11111111", "100.1.1.1")
+    keys.take_code(own, "100.1.1.1")  # 4 wrong tries left both alive
+    with pytest.raises(pk.AuthError, match="wrong code"):
+        keys.take_code("x", "100.1.1.1")  # the 5th discards the terminal code
+    with pytest.raises(pk.AuthError, match="no pairing code"):
+        keys.take_code(terminal, "100.1.1.1")
+
+
 def test_omi_phone_list_and_remove(tmp_path, capsys):
     store = pk.PhoneStore()
     a, b = FakeAuthenticator(), FakeAuthenticator()
