@@ -14,7 +14,28 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<main class="app" data-state="connecting">
+<p id="banner" class="banner" role="status" aria-live="polite"></p>
+
+<section id="lock" class="lock" aria-labelledby="lock-name">
+  <svg class="omi-face" viewBox="0 0 64 64" width="72" height="72" aria-hidden="true">
+    <rect x="4" y="8" width="56" height="48" rx="14" class="omi-shell"/>
+    <rect x="11" y="15" width="42" height="34" rx="9" class="omi-visor"/>
+    <rect x="20" y="23" width="8" height="16" rx="4" class="omi-eye"/>
+    <rect x="36" y="23" width="8" height="16" rx="4" class="omi-eye"/>
+  </svg>
+  <h1 id="lock-name">Omi</h1>
+  <button type="button" id="unlock" class="primary" disabled>Unlock</button>
+  <button type="button" id="pair-start" class="secondary" hidden>Pair this phone</button>
+  <form id="pair-form" class="pair-form" hidden>
+    <label for="pair-code">Pairing code</label>
+    <input id="pair-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+      maxlength="9" pattern="[0-9 ]*" enterkeyhint="go" spellcheck="false" required>
+    <button type="submit" id="pair-send" class="primary">Pair</button>
+  </form>
+  <p id="lock-msg" class="lock-msg" role="status" aria-live="polite" aria-atomic="true"></p>
+</section>
+
+<main class="app" data-state="connecting" hidden>
   <header class="bar">
     <div class="brand">
       <svg class="omi-face" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
@@ -25,7 +46,10 @@
       </svg>
       <h1 id="name">Omi</h1>
     </div>
-    <p class="state" role="status" aria-live="polite" aria-atomic="true"><span class="shape" aria-hidden="true"></span><span id="state-text">Connecting</span></p>
+    <div class="bar-end">
+      <p class="state" role="status" aria-live="polite" aria-atomic="true"><span class="shape" aria-hidden="true"></span><span id="state-text">Connecting</span></p>
+      <button type="button" id="lock-now" class="quiet" hidden>Lock</button>
+    </div>
   </header>
 
   <section class="log" id="log" aria-label="Conversation" tabindex="0">
@@ -42,6 +66,11 @@
   </section>
 
   <section class="controls" aria-label="Voice">
+    <button type="button" id="voice" class="voice" aria-pressed="false" disabled>
+      <span class="voice-shape" aria-hidden="true"></span>
+      <span class="voice-label">Voice</span>
+      <span class="voice-mode" aria-hidden="true">Off</span>
+    </button>
     <button type="button" id="talk" class="talk" aria-pressed="false">
       <span class="talk-label">Talk</span>
     </button>

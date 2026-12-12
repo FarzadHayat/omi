@@ -4,6 +4,10 @@ can be tested and timed without models or speakers."""
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
+import os
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
@@ -12,6 +16,8 @@ from typing import Any
 
 import numpy as np
 import soundfile as sf
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from omi.events import BrainEvent, TextDelta, TurnContext, TurnDone, WorkerEvent
 from omi.memory.base import Hit
@@ -134,6 +140,34 @@ class FakeAudioIn:
 
 
 Script = list[tuple[float, BrainEvent]]
+
+
+class FakeEndpoint:
+    """A speech detector (the EndpointDetector contract) that calls a chunk speech when it
+    is loud: `onset` loud chunks in a row start speech, then `silence` quiet ones end it."""
+
+    def __init__(self, onset: int = 3, silence: int = 5, level: float = 0.02) -> None:
+        self.onset, self.silence, self.level = onset, silence, level
+        self.fed = 0
+        self.reset()
+
+    def reset(self) -> None:
+        self._run = self._quiet = 0
+        self._started = self.speaking = self.ended = False
+
+    def feed(self, chunk: np.ndarray) -> None:
+        self.fed += 1
+        if self.ended:
+            return
+        if float(np.sqrt(np.mean(np.square(chunk)))) > self.level:
+            self._run, self._quiet = self._run + 1, 0
+            if self._run >= self.onset:
+                self._started = self.speaking = True
+        else:
+            self._run, self.speaking = 0, False
+            if self._started:
+                self._quiet += 1
+                self.ended = self._quiet >= self.silence
 
 
 class FakeBrain:
@@ -294,3 +328,107 @@ class Events:
 
     def first_time(self, pred: Callable[[dict[str, Any]], bool]) -> float | None:
         return next((t for t, e in self.items if pred(e)), None)
+
+
+# --- a phone's passkey ------------------------------------------------------------------
+
+
+def cbor_encode(obj: Any) -> bytes:
+    """Just enough CBOR to build WebAuthn test data (ints, bytes, text, lists, maps, bools, null)."""
+
+    def head(major: int, n: int) -> bytes:
+        if n < 24:
+            return bytes([major << 5 | n])
+        for info, size in ((24, 1), (25, 2), (26, 4), (27, 8)):
+            if n < 1 << (8 * size):
+                return bytes([major << 5 | info]) + n.to_bytes(size, "big")
+        raise ValueError(n)
+
+    if obj is False or obj is True or obj is None:
+        return bytes([0xF4 if obj is False else 0xF5 if obj is True else 0xF6])
+    if isinstance(obj, int):
+        return head(0, obj) if obj >= 0 else head(1, -1 - obj)
+    if isinstance(obj, bytes):
+        return head(2, len(obj)) + obj
+    if isinstance(obj, str):
+        raw = obj.encode()
+        return head(3, len(raw)) + raw
+    if isinstance(obj, list):
+        return head(4, len(obj)) + b"".join(cbor_encode(x) for x in obj)
+    if isinstance(obj, dict):
+        return head(5, len(obj)) + b"".join(cbor_encode(k) + cbor_encode(v) for k, v in obj.items())
+    raise TypeError(obj)
+
+
+class FakeAuthenticator:
+    """A phone's platform authenticator: a real ES256 (-7) or RS256 (-257) key that makes
+    WebAuthn registration and assertion responses in the shape the phone page sends them.
+    Every keyword lets a test break one part on purpose."""
+
+    UP, UV, AT = 0x01, 0x04, 0x40
+
+    def __init__(self, alg: int = -7, rp_id: str = "127.0.0.1") -> None:
+        self.alg = alg
+        self.rp_id = rp_id
+        self.cred_id = os.urandom(16)
+        self.count = 0
+        if alg == -7:
+            self.key = ec.generate_private_key(ec.SECP256R1())
+        else:
+            self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    @staticmethod
+    def b64(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+    @property
+    def id(self) -> str:
+        return self.b64(self.cred_id)
+
+    def cose(self) -> dict[int, Any]:
+        pub = self.key.public_key().public_numbers()
+        if self.alg == -7:
+            return {1: 2, 3: -7, -1: 1, -2: pub.x.to_bytes(32, "big"), -3: pub.y.to_bytes(32, "big")}
+        return {1: 3, 3: -257, -1: pub.n.to_bytes(256, "big"), -2: pub.e.to_bytes(3, "big")}
+
+    def spki(self) -> str:
+        return self.b64(self.key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
+
+    def entry(self, login: str, name: str = "Test phone") -> dict[str, Any]:
+        """The phones.json entry a successful registration would save."""
+        return {"id": self.id, "alg": self.alg, "public_key": self.spki(), "sign_count": self.count,
+                "name": name, "login": login, "created": "2026-01-01T00:00:00+00:00",
+                "last_used": "2026-01-01T00:00:00+00:00"}
+
+    def _client_data(self, kind: str, challenge: str, origin: str) -> bytes:
+        return json.dumps({"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": False}).encode()
+
+    def _auth_data(self, rp_id: str | None, flags: int, count: int, attested: bytes = b"") -> bytes:
+        return hashlib.sha256((rp_id or self.rp_id).encode()).digest() + bytes([flags]) + count.to_bytes(4, "big") + attested
+
+    def _sign(self, data: bytes) -> bytes:
+        if self.alg == -7:
+            return self.key.sign(data, ec.ECDSA(hashes.SHA256()))
+        return self.key.sign(data, padding.PKCS1v15(), hashes.SHA256())
+
+    def register(self, challenge: str, origin: str, *, kind: str = "webauthn.create", rp_id: str | None = None,
+                 flags: int = UP | UV | AT, cose: dict | None = None, name: str = "Pixel") -> dict[str, Any]:
+        attested = bytes(16) + len(self.cred_id).to_bytes(2, "big") + self.cred_id + cbor_encode(cose or self.cose())
+        att = {"fmt": "none", "attStmt": {}, "authData": self._auth_data(rp_id, flags, self.count, attested)}
+        return {"cmd": "register", "id": self.id, "client_data": self.b64(self._client_data(kind, challenge, origin)),
+                "attestation": self.b64(cbor_encode(att)), "name": name}
+
+    def assertion(self, challenge: str, origin: str, *, kind: str = "webauthn.get", rp_id: str | None = None,
+                  flags: int = UP | UV, count: int | None = None, cred_id: str | None = None,
+                  bad_signature: bool = False) -> dict[str, Any]:
+        if count is None:
+            self.count += 1
+            count = self.count
+        client_data = self._client_data(kind, challenge, origin)
+        auth = self._auth_data(rp_id, flags, count)
+        sig = self._sign(auth + hashlib.sha256(client_data).digest())
+        if bad_signature:
+            sig = self._sign(b"something else")
+        return {"cmd": "unlock", "id": cred_id or self.id, "client_data": self.b64(client_data),
+                "auth_data": self.b64(auth), "signature": self.b64(sig)}

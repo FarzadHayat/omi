@@ -190,6 +190,9 @@ def _parser() -> argparse.ArgumentParser:
     lt.add_argument("seconds", type=float, nargs="?", default=30.0)
     tune = sub.add_parser("look-tune", help="20-second guided setup that fits look to talk to your face and camera")
     tune.add_argument("--wait", action="store_true", help="wait for Enter at the end (when opened from the panel)")
+    ph = sub.add_parser("phone", help="pair, list or remove the phones that unlock the phone page")
+    ph.add_argument("action", choices=["pair", "list", "remove"])
+    ph.add_argument("target", nargs="?", default="", help="for remove: the phone's name or the start of its id")
     vo = sub.add_parser("voice", help="the voices Omi answers when 'only my voice' is on")
     vo.add_argument("action", choices=["list", "add", "forget"])
     vo.add_argument("name", nargs="?", default="")
@@ -466,6 +469,62 @@ def _voice(action: str, name: str) -> int:
     return 0
 
 
+def _phone(action: str, target: str, path: Path, as_json: bool = False) -> int:
+    from omi.web.passkey import AuthError, PhoneStore
+
+    if action == "pair":
+        try:
+            msg = next(request(path, {"cmd": "phone_pair"}))
+        except NotRunning:
+            print(f"omi: the daemon is not running (no socket at {path}). Start it with: omi daemon", file=sys.stderr)
+            return EXIT_NOT_RUNNING
+        except (ConnectionError, StopIteration, json.JSONDecodeError):
+            print("omi: the daemon closed the connection without an answer", file=sys.stderr)
+            return EXIT_ERROR
+        if not msg.get("ok"):
+            print(f"omi: {msg.get('error', 'request failed')}", file=sys.stderr)
+            return EXIT_ERROR
+        code = msg["code"]
+        if as_json:
+            print(json.dumps(msg))
+        else:
+            print(f"Pairing code: {code[:4]} {code[4:]}")
+            print(f"Open the Omi page on the phone, tap Pair this phone and type it within {msg['expires_s'] // 60} minutes.")
+        return 0
+    store = PhoneStore()
+    try:
+        phones = store.load()
+        if action == "list":
+            if as_json:
+                print(json.dumps([{k: p.get(k) for k in ("id", "name", "login", "created", "last_used")} for p in phones]))
+            elif not phones:
+                print("No phones are paired. Pair one with: omi phone pair")
+            for p in [] if as_json else phones:
+                print(f"{p.get('name') or 'Phone'}  id {p['id'][:10]}  added {p.get('created', '?')[:10]}"
+                      f"  last unlocked {p.get('last_used', '?')[:16].replace('T', ' ')}")
+            return 0
+        if not target:
+            print("omi: say which phone, like: omi phone remove Pixel (see omi phone list)", file=sys.stderr)
+            return EXIT_ERROR
+        hits = store.match(target)
+        if not hits:
+            print(f"omi: no paired phone is called {target} or has an id starting with it", file=sys.stderr)
+            return EXIT_ERROR
+        if len(hits) > 1:
+            print(f"omi: {len(hits)} phones match {target}; use more of the id (see omi phone list)", file=sys.stderr)
+            return EXIT_ERROR
+        store.remove(hits[0]["id"])
+    except (AuthError, OSError) as exc:
+        print(f"omi: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    try:  # a running daemon locks the phone at once if it is open now
+        next(request(path, {"cmd": "phones_changed"}), None)
+    except (NotRunning, Incomplete, OSError, json.JSONDecodeError):
+        pass  # not running: nothing is unlocked
+    print(f"Removed {hits[0].get('name') or 'the phone'}. It cannot unlock the page any more.")
+    return 0
+
+
 def _look_untuned() -> bool:
     from omi.config import WakeConfig
 
@@ -511,6 +570,8 @@ def main(argv: list[str] | None = None) -> int:
         return _look_tune(args.wait)
     if args.command == "voice":
         return _voice(args.action, args.name)
+    if args.command == "phone":
+        return _phone(args.action, args.target, args.socket or config.SOCKET_PATH, as_json=args.json)
     if args.command == "providers":
         return _print_providers(args.socket or config.SOCKET_PATH, as_json=args.json)
     if args.command == "engines":

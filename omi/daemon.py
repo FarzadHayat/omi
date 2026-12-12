@@ -40,6 +40,7 @@ from omi.brain.base import VOICE_STYLE
 from omi.call_wait import T3Watch
 from omi.config import Config
 from omi.elevenlabs import CallLink
+from omi.event_ring import EventRing
 from omi.events import State
 from omi.memory.store import redact
 from omi.protocol import COMMANDS, MASCOT_ACTIONS
@@ -265,13 +266,41 @@ def descends_from(pid: int, ancestor: int) -> bool:
     return False
 
 
+def cgroup_of(pid: int | str, proc: Path = Path("/proc")) -> str | None:
+    """The process's cgroup (v2) path, like /user.slice/.../app.slice/omi.service."""
+    try:
+        for line in (proc / str(pid) / "cgroup").read_text().splitlines():
+            if line.startswith("0::"):
+                return line[3:].strip()
+    except OSError:
+        pass
+    return None
+
+
+def in_own_service(pid: int, proc: Path = Path("/proc")) -> bool:
+    """pid runs inside the systemd service the daemon itself runs in (omi.service).
+    Everything there was started by the daemon: a process that detached from it (setsid,
+    a double fork) leaves the parent chain but stays in the service's cgroup. False when
+    the daemon is not a service of its own (started from a terminal, tests)."""
+    own = cgroup_of("self", proc)
+    leaf = own.rsplit("/", 1)[-1] if own else ""
+    if not own or not leaf.endswith(".service") or leaf.startswith("user@"):
+        return False
+    peer = cgroup_of(pid, proc)
+    return peer is None or peer == own or peer.startswith(own + "/")  # unreadable: assume the worst
+
+
 def is_user_client(writer: asyncio.StreamWriter) -> bool:
-    """A process of this user that the daemon did not start (CLI, bar, phone bridge)."""
+    """A process of this user that the daemon did not start (CLI, bar, phone bridge).
+    This keeps out the daemon's own children (Claude and its shell) even when they detach,
+    but not a process they launch elsewhere (systemd-run): same-user code can always
+    reach what this user can, so treat it as a guard against accidents and confused
+    turns, not a wall."""
     peer = peer_of(writer)
     if peer is None:
         return False
     pid, uid = peer
-    return uid == os.getuid() and not descends_from(pid, os.getpid())
+    return uid == os.getuid() and not descends_from(pid, os.getpid()) and not in_own_service(pid)
 
 
 class RequestError(Exception):
@@ -326,6 +355,8 @@ class Daemon:
         self.errors: dict[str, str] = dict(errors or {})
         self.ready = asyncio.Event()
         self._subs: set[Conn] = set()
+        # The recent conversation, numbered, for phones that come back after a drop.
+        self.ring = EventRing()
         # Hides the on-screen companion while Omi captures the screen.
         self.overlay = capture.OverlayVeil(self.broadcast, lambda: bool(self._subs))
         self._server: asyncio.Server | None = None
@@ -677,6 +708,7 @@ class Daemon:
             await conn.close()
 
     async def broadcast(self, event: dict[str, Any]) -> None:
+        event = self.ring.add(event)  # conversation events get their number "n" here
         for c in list(self._subs):
             if not c.send(event):
                 self._subs.discard(c)
@@ -838,6 +870,22 @@ class Daemon:
                 await self.overlay.hide_while_recording()
                 return {"ok": True}
             raise RequestError("overlay action must be hide, show or recording")
+        if cmd == "phone_pair":
+            # The code proves someone is at the PC, so Claude and its shell may not ask.
+            if not is_user_client(conn.writer):
+                raise RequestError("Only you can pair a phone.")
+            passkeys = getattr(self.web, "passkeys", None)
+            if passkeys is None:
+                raise RequestError("The phone page or its passkey lock is off.")
+            from omi.web.passkey import PAIR_CODE_TTL_S
+
+            return {"ok": True, "code": passkeys.new_code(), "expires_s": int(PAIR_CODE_TTL_S)}
+        if cmd == "phones_changed":
+            # `omi phone remove` edited the list: lock any phone it removed right away.
+            recheck = getattr(self.web, "recheck", None)
+            if recheck is not None:
+                await recheck()
+            return {"ok": True}
         if cmd == "status":
             return self.status()
         if cmd == "set":

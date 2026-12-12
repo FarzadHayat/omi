@@ -4,12 +4,9 @@ a WebSocket against a daemon built from fakes."""
 import asyncio
 import json
 import os
-import shutil
 import socket
 import struct
-import tempfile
 import time
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -28,14 +25,9 @@ PHONE_IP = "100.101.102.103"  # the X-Forwarded-For tailscaled writes for a phon
 PC_IPS = {"100.66.1.1", "fd7a:115c:a1e0::1"}  # this PC's own tailnet addresses
 
 
-@pytest.fixture
-def sock_dir():
-    d = Path(tempfile.mkdtemp(prefix="hk", dir="/tmp"))
-    yield d
-    shutil.rmtree(d, ignore_errors=True)
-
-
-def make(sock_dir, brain=None, peer_ok=lambda sock: True, origins=None):
+def make(sock_dir, brain=None, peer_ok=lambda sock: True, origins=None, passkey=False, phones=None):
+    """A daemon from fakes with the phone page on port 0. The passkey lock is off unless
+    asked for (tests/test_passkey.py covers it); its rp_id is the test host."""
     calls: list = []
     reg = make_registry(calls)
     out = CaptureOut(speed=50)
@@ -50,10 +42,21 @@ def make(sock_dir, brain=None, peer_ok=lambda sock: True, origins=None):
     )
     reg.confirm = session.confirm
     d = Daemon(session, Config(), audio_in=FakeAudioIn(), socket_path=sock_dir / "run" / "omi.sock")
-    cfg = WebConfig(port=0, origins=origins or [])
-    d.web = web.WebServer(d, cfg, logins={ME}, own_ips=PC_IPS, peer_ok=peer_ok)
+    cfg = WebConfig(port=0, origins=origins or [], passkey=passkey, rp_id="127.0.0.1")
+
+    async def served():  # `tailscale serve` publishes the page at https://127.0.0.1:<port>
+        return serve_config(f"127.0.0.1:{d.web.port}", d.web.port)
+
+    d.web = web.WebServer(d, cfg, logins={ME}, own_ips=PC_IPS, peer_ok=peer_ok, phones=phones,
+                          serve_status_fn=served)
     d.out, d.calls = out, calls
     return d
+
+
+def serve_config(hostport, port):
+    """What `tailscale serve status --json` says when hostport proxies to this port."""
+    return {"TCP": {hostport.rsplit(":", 1)[-1]: {"HTTPS": True}},
+            "Web": {hostport: {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{port}"}}}}}
 
 
 @pytest.fixture
@@ -210,6 +213,75 @@ async def test_websocket_needs_login_and_the_page_origin(daemon):
     ws = await connect(url, ws_headers(port))
     assert json.loads(await ws.recv())["event"] == "hello"
     await ws.close()
+
+
+async def test_another_port_of_the_same_host_is_not_the_page(daemon):
+    # tailscale serve forwards the Host header as the client sent it, so the page's
+    # origin must not come from it: a dev server on :5173 of this PC is another origin.
+    port = daemon.web.port
+    url = f"ws://127.0.0.1:{port}/ws"
+    for other in ("https://127.0.0.1:5173", f"https://127.0.0.1:{port}/x", "https://127.0.0.1"):
+        with pytest.raises(ConnectionError, match="403"):
+            await connect(url, {**ws_headers(port, origin=other), "Host": other.split("//")[1]})
+
+
+def test_page_origins_come_from_tailscale_serve():
+    status = {"Web": {
+        "pc.tail0.ts.net:8446": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:47911"}}},
+        "pc.tail0.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3773"}}},
+        "pc.tail0.ts.net:5173": {"Handlers": {"/": {"Proxy": "http://localhost:5173"}}},
+        "other.tail0.ts.net:443": {"Handlers": {"/": {"Proxy": "localhost:47911"}}},
+        "bad": "garbage",
+    }}
+    assert web.page_origins(status, 47911) == {"https://pc.tail0.ts.net:8446", "https://other.tail0.ts.net"}
+    assert web.page_origins({}, 47911) == set() and web.page_origins({"Web": []}, 1) == set()
+
+
+async def test_origins_are_read_again_when_tailscale_serve_changes(sock_dir):
+    d = make(sock_dir)
+    published = {}
+
+    async def served():
+        return published
+
+    d.web._serve_status = served
+    await d.start()
+    try:
+        port = d.web.port
+        assert "tailscale serve" in d.status()["errors"]["web"]
+        url = f"ws://127.0.0.1:{port}/ws"
+        with pytest.raises(ConnectionError, match="403"):
+            await connect(url, ws_headers(port))
+        published.update(serve_config(f"127.0.0.1:{port}", port))
+        d.web._origins_read = -1e9  # as if the last read was a while ago
+        ws = await connect(url, ws_headers(port))
+        assert json.loads(await ws.recv())["event"] == "hello"
+        await ws.close()
+        assert "web" not in d.status()["errors"]
+        published.clear()  # moved elsewhere: the old address stops counting at the next read
+        await d.web._read_origins()
+        with pytest.raises(ConnectionError, match="403"):
+            await connect(url, ws_headers(port))
+    finally:
+        await d.close()
+
+
+async def test_a_phone_that_stops_answering_is_dropped(daemon, monkeypatch):
+    monkeypatch.setattr(web, "PING_S", 0.05)
+    monkeypatch.setattr(web, "DEAD_S", 0.3)
+    alive, dead = await Phone.open(daemon), await Phone.open(daemon)
+    for p in (alive, dead):
+        await p.wait(lambda e: e["event"] == "hello")
+    dead._task.cancel()  # its network is gone: no pongs, and no close either
+    phones = lambda: [c for c in daemon._subs if isinstance(c, web.WebClient)]  # noqa: E731
+    deadline = time.monotonic() + 3
+    while len(phones()) != 1 and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert len(phones()) == 1 and len(daemon.web.clients) == 1  # the one that answers pings stays
+    await alive.send({"cmd": "say", "text": "still here"})
+    assert (await alive.wait(lambda e: e["event"] == "done"))["ok"]
+    await alive.close()
+    await dead.ws.close()
 
 
 async def test_configured_origin_is_accepted(sock_dir):

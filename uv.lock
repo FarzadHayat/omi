@@ -382,6 +382,7 @@ name = "omi"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "httpx" },
     { name = "kokoro-onnx" },
     { name = "mcp" },
@@ -401,6 +402,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=44" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "kokoro-onnx", specifier = ">=0.4" },
     { name = "mcp", specifier = ">=1.2" },

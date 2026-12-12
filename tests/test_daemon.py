@@ -506,8 +506,12 @@ async def test_subscribe_fan_out(daemon):
         got = []
         while not any(m.get("event") == "timing" for m in got):
             got.append(await s.line())
-        assert {"event": "transcript", "role": "user", "text": "hello", "final": True} in got
+        said = [m for m in got if m.get("event") == "transcript" and m["role"] == "user"]
+        assert [(m["text"], m["final"]) for m in said] == [("hello", True)]
+        assert isinstance(said[0]["n"], int) and said[0]["at"] > 0  # numbered for catch-up
         await s.close()
+    # every subscriber saw the same numbers
+    assert daemon.ring.since(0)[0][0]["text"] == "hello"
 
 
 async def test_bad_requests_keep_connection_usable(daemon):

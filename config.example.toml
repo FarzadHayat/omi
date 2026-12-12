@@ -119,4 +119,9 @@ enabled = true
 port = 47911
 # Empty = auto-detect the Tailscale login that owns this machine
 allowed_logins = []
+# Extra page addresses; the ones `tailscale serve` publishes for this port are found on their own
 origins = []
+passkey = true           # Lock the page with the phone's fingerprint (pair with `omi phone pair`)
+lock_after_s = 300       # A phone away this long unlocks with its fingerprint again
+max_unlock_s = 43200     # And after this long in any case
+rp_id = ""               # Empty = this PC's Tailscale name (MagicDNS)

@@ -21,3 +21,23 @@ def _no_real_overlay(tmp_path, monkeypatch):
 
     monkeypatch.setattr(config, "SOCKET_PATH", tmp_path / "no-daemon.sock")
     monkeypatch.setattr(capture, "_local", None)
+
+
+@pytest.fixture(autouse=True)
+def _private_phone_list(tmp_path, monkeypatch):
+    """Tests must never read or write the real list of paired phones (DATA_DIR/phones.json)."""
+    from omi import config
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+
+
+@pytest.fixture
+def sock_dir():
+    """A short private folder under /tmp (Unix socket paths have a length limit)."""
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    d = Path(tempfile.mkdtemp(prefix="hk", dir="/tmp"))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)

@@ -196,9 +196,20 @@ class WebConfig:
     # Tailscale logins (Tailscale-User-Login header) let in. Empty means the login that
     # owns this machine on the tailnet, read from `tailscale status --json` at startup.
     allowed_logins: list[str] = field(default_factory=list)
-    # Extra websocket origins accepted besides https://<host the page was loaded from>.
+    # Addresses the page is opened at (like "https://pc.tailnet.ts.net:8446"), besides the
+    # ones `tailscale serve` publishes for this port, which are found on their own. Only
+    # these may open the WebSocket and use a passkey; an http://localhost one is fine for
+    # local tests (with rp_id = "localhost").
     origins: list[str] = field(default_factory=list)
     proxy_uid: int = 0  # owner of the process that may connect: tailscaled runs as root
+    # Lock the page with a passkey (the phone's fingerprint). False lets every allowed
+    # Tailscale login straight in, as before.
+    passkey: bool = True
+    lock_after_s: int = 300  # a phone away this long must use its fingerprint again
+    max_unlock_s: int = 43200  # and after this long in any case
+    # WebAuthn relying party: the page's host name. Empty means this machine's MagicDNS
+    # name from `tailscale status --json`.
+    rp_id: str = ""
     theme: str = str(Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "omarchy/current/theme/colors.toml")
 
 

@@ -23,7 +23,13 @@
 
 html, body { margin: 0; block-size: 100%; }
 
+[hidden] { display: none !important; }
+
 body {
+  display: flex;
+  flex-direction: column;
+  block-size: 100vh;
+  block-size: 100dvh;
   background: var(--bg);
   color: var(--fg);
   font: 1rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -52,6 +58,82 @@ button {
 }
 button:active { scale: 0.97; }
 
+/* --- reconnect banner --- */
+
+.banner {
+  flex: none;
+  margin: 0;
+  padding: max(8px, env(safe-area-inset-top, 0px)) var(--gutter) 8px;
+  background: color-mix(in srgb, var(--yellow) 18%, var(--bg));
+  border-block-end: 1px solid color-mix(in srgb, var(--yellow) 45%, transparent);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-align: center;
+}
+.banner:empty { display: none; }
+
+/* --- lock screen --- */
+
+.lock {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  inline-size: 100%;
+  max-inline-size: 24rem;
+  margin-inline: auto;
+  padding:
+    max(24px, env(safe-area-inset-top, 0px))
+    max(var(--gutter), env(safe-area-inset-right, 0px))
+    max(24px, env(safe-area-inset-bottom, 0px))
+    max(var(--gutter), env(safe-area-inset-left, 0px));
+  overflow-y: auto;
+  text-align: center;
+}
+.lock h1 { margin: 0 0 12px; font-size: 1.5rem; font-weight: 600; }
+.lock .primary, .lock .secondary, .pair-form { inline-size: 100%; }
+.primary {
+  min-block-size: 56px;
+  padding-inline: 28px;
+  border: 0;
+  background: var(--accent);
+  color: var(--bg-deep);
+  font-weight: 700;
+  font-size: 1.125rem;
+}
+.secondary, .quiet {
+  padding-inline: 20px;
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--fg) 35%, transparent);
+  font-weight: 600;
+}
+.primary:disabled, .secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+.pair-form {
+  display: grid;
+  gap: 10px;
+  text-align: start;
+}
+.pair-form label { font-weight: 600; }
+.pair-form input {
+  min-block-size: 56px;
+  min-inline-size: 0;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 1.5px solid color-mix(in srgb, var(--fg) 35%, transparent);
+  background: var(--surface);
+  font: 600 1.375rem/1 ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.3em;
+  text-align: center;
+}
+.lock-msg {
+  min-block-size: 1.5em;
+  margin: 0;
+  color: var(--red);
+  font-weight: 600;
+}
+
 /* --- layout --- */
 
 .app {
@@ -60,8 +142,9 @@ button:active { scale: 0.97; }
   grid-template-rows: auto minmax(0, 1fr) auto auto auto;
   grid-template-areas: "bar" "log" "confirm" "controls" "compose";
   gap: 12px;
-  block-size: 100vh;
-  block-size: 100dvh;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  inline-size: 100%;
   max-inline-size: 48rem;
   margin-inline: auto;
   padding:
@@ -81,6 +164,9 @@ button:active { scale: 0.97; }
 }
 .bar h1 { margin: 0; font-size: 1.125rem; font-weight: 600; letter-spacing: 0.01em; }
 .brand { display: inline-flex; align-items: center; gap: 10px; }
+.bar-end { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.bar .quiet { min-block-size: 44px; min-inline-size: 44px; padding-inline: 16px; font-size: 0.9375rem; }
+.lock .omi-face .omi-shell, .lock .omi-face .omi-eye { fill: var(--fg); }
 .omi-face .omi-shell { fill: var(--fg); transition: fill 160ms ease-out; }
 .omi-face .omi-visor { fill: var(--bg); }
 .omi-face .omi-eye { fill: var(--fg); transform-origin: center; transition: fill 160ms ease-out, transform 160ms ease-out; }
@@ -182,6 +268,25 @@ button:active { scale: 0.97; }
 }
 .log li.error { color: var(--red); }
 
+.log li.divider {
+  align-self: stretch;
+  max-inline-size: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.log li.divider::before, .log li.divider::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
+}
+
 /* --- confirmation --- */
 
 .confirm {
@@ -248,6 +353,45 @@ button:active { scale: 0.97; }
   box-shadow: 0 0 0 10px color-mix(in srgb, var(--red) 30%, transparent);
 }
 .talk:disabled { opacity: 0.45; cursor: not-allowed; }
+.voice {
+  grid-column: 1;
+  justify-self: end;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-inline-size: 76px;
+  min-block-size: 76px;
+  padding: 8px 10px;
+  border-radius: 22px;
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--fg) 35%, transparent);
+  font-weight: 600;
+  line-height: 1.1;
+}
+.voice-mode { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+/* Off: an empty ring. On: three bars in the colour and motion of Omi's state. */
+.voice-shape {
+  inline-size: 18px;
+  block-size: 18px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+.voice[aria-pressed="true"] {
+  border: 3px solid var(--state);
+  background: color-mix(in srgb, var(--state) 16%, transparent);
+}
+.voice[aria-pressed="true"] .voice-mode { color: var(--fg); }
+.voice[aria-pressed="true"] .voice-shape {
+  border: 0;
+  border-radius: 1px;
+  background: linear-gradient(currentColor, currentColor) 0 50% / 4px 55% no-repeat,
+              linear-gradient(currentColor, currentColor) 50% 50% / 4px 100% no-repeat,
+              linear-gradient(currentColor, currentColor) 100% 50% / 4px 55% no-repeat;
+}
+.voice:disabled { opacity: 0.45; cursor: not-allowed; }
+.app[data-voice="on"] .talk:disabled { opacity: 0.25; }
 .stop {
   grid-column: 3;
   justify-self: start;
@@ -258,6 +402,8 @@ button:active { scale: 0.97; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .talk[aria-pressed="true"] { animation: ring 1.4s ease-in-out infinite; }
+  .app[data-state="listening"] .voice[aria-pressed="true"] .voice-shape,
+  .app[data-state="speaking"] .voice[aria-pressed="true"] .voice-shape { animation: beat 1.2s ease-in-out infinite; }
 }
 @keyframes ring {
   50% { box-shadow: 0 0 0 16px color-mix(in srgb, var(--red) 18%, transparent); }
@@ -299,12 +445,19 @@ button:active { scale: 0.97; }
   }
   .controls {
     grid-template-columns: auto;
-    grid-template-rows: auto auto;
+    grid-template-rows: auto auto auto;
     justify-items: center;
     align-content: center;
   }
-  .talk, .stop { grid-column: 1; }
-  .stop { justify-self: center; }
+  .voice, .talk, .stop { grid-column: 1; justify-self: center; }
+  .voice { min-block-size: 56px; flex-direction: row; gap: 8px; padding-inline: 16px; border-radius: 999px; }
+}
+
+/* Narrow phones: voice, talk and stop still fit on one row. */
+@media (max-width: 370px) {
+  .controls { gap: 8px; }
+  .voice { min-inline-size: 66px; padding-inline: 6px; }
+  .stop { padding-inline: 16px; }
 }
 
 /* Tablet and desktop: roomier talk button. */
@@ -314,5 +467,6 @@ button:active { scale: 0.97; }
 }
 
 @media (forced-colors: active) {
-  .talk, .answers button { border: 2px solid ButtonText; }
+  .talk, .answers button, .primary { border: 2px solid ButtonText; }
+  .voice[aria-pressed="true"] { border: 4px double Highlight; }
 }

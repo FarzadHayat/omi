@@ -1,7 +1,7 @@
 // Lets the page be added to the home screen and open while the PC is away.
 // Network first, so a running daemon always serves the current page.
 
-const CACHE = "omi-v1";
+const CACHE = "omi-v2";
 const SHELL = ["/", "/style.css", "/theme.css", "/app.js", "/mic-worklet.js", "/manifest.webmanifest",
   "/icon.svg", "/icon-192.png", "/icon-512.png"];
 

@@ -1,5 +1,8 @@
 // Microphone to 16 kHz mono Int16, in 20 ms frames (320 samples) posted to the page.
 // Each output sample is the mean of the input samples it covers, which also low-passes.
+//
+// Messages: "start" (push-to-talk; "stop" then flushes and posts "done"), "stream"
+// (voice mode: frames flow until "stop" or "cancel", with no "done"), "cancel".
 
 const OUT_RATE = 16000;
 const FRAME = 320;
@@ -8,12 +11,24 @@ class Mic16k extends AudioWorkletProcessor {
   constructor() {
     super();
     this.on = false;
+    this.streaming = false;
     this.ratio = sampleRate / OUT_RATE;
     this.reset();
     this.port.onmessage = (e) => {
-      if (e.data === "start") { this.reset(); this.on = true; }
-      else if (e.data === "stop") { this.flush(); this.on = false; this.port.postMessage("done"); }
-      else if (e.data === "cancel") { this.on = false; this.reset(); }
+      if (e.data === "start" || e.data === "stream") {
+        this.reset();
+        this.on = true;
+        this.streaming = e.data === "stream";
+      } else if (e.data === "stop") {
+        this.flush();
+        this.on = false;
+        if (!this.streaming) this.port.postMessage("done");
+        this.streaming = false;
+      } else if (e.data === "cancel") {
+        this.on = false;
+        this.streaming = false;
+        this.reset();
+      }
     };
   }
 

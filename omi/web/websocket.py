@@ -13,6 +13,7 @@ import hashlib
 import os
 import ssl as ssl_mod
 import struct
+from time import monotonic
 from typing import Any
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -63,6 +64,7 @@ class WebSocket:
         self.writer = writer
         self.client = client  # a client masks what it sends; a server requires masked input
         self.closed = False
+        self.last_seen = monotonic()  # when the last frame (of any kind, pongs too) arrived
         self._lock = asyncio.Lock()
 
     async def _send(self, opcode: int, payload: bytes) -> None:
@@ -77,6 +79,10 @@ class WebSocket:
             await self._send(TEXT, data.encode())
         else:
             await self._send(BINARY, bytes(data))
+
+    async def ping(self) -> None:
+        """Ask the other side for a pong; any frame back moves last_seen on."""
+        await self._send(PING, b"")
 
     async def _frame(self) -> tuple[bool, int, bytes]:
         b0, b1 = await self.reader.readexactly(2)
@@ -93,6 +99,7 @@ class WebSocket:
             raise ProtocolError("message too large")
         key = await self.reader.readexactly(4) if masked else b""
         data = await self.reader.readexactly(n)
+        self.last_seen = monotonic()
         return fin, opcode, _mask(data, key) if masked else data
 
     async def recv(self) -> str | bytes | None:

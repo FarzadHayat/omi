@@ -5,10 +5,17 @@ from tailscaled (a root process) and adds the Tailscale-User-Login and X-Forward
 headers. A request is answered only when it came from that proxy, from another device
 on the tailnet (tailscaled also stamps the owner's login on requests made from this PC,
 so those are refused by address), and the login is on the allowlist; a WebSocket also
-needs an Origin of the page itself. The wire format is in omi.protocol.
+needs an Origin of the page itself. The page's origins are a fixed list (web.origins,
+plus the `tailscale serve` addresses that lead to this server), never the request's own
+Host header, so a page on another port of the same name cannot pass for this one. The
+wire format is in omi.protocol.
 
-Each phone gets its own WebSocket. Its turns play their reply on the phone (PhoneOut),
-never on the PC speakers, and it sees every session event like a subscriber.
+Each phone gets its own WebSocket. With web.passkey on it starts locked and has to
+unlock with a passkey (the phone's fingerprint, omi.web.passkey) or a resume token from
+an earlier unlock before it gets anything else. Once unlocked, its turns play their reply
+on the phone (PhoneOut), never on the PC speakers, and it sees every session event like
+a subscriber. It can talk hands-free (voice mode, omi.web.voice) and, after a drop,
+catch up on what it missed from the daemon's numbered event ring (sync).
 """
 
 from __future__ import annotations
@@ -17,18 +24,22 @@ import asyncio
 import ipaddress
 import json
 import logging
+import secrets
 import socket
 import struct
 import tomllib
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
+from urllib.parse import urlsplit
 
 import numpy as np
 
 from omi.config import WebConfig
 from omi.daemon import CALL_BUSY
-from omi.protocol import WEB_AUDIO_HEADER, WEB_COMMANDS
+from omi.protocol import WEB_AUDIO_HEADER, WEB_AUTH_COMMANDS, WEB_COMMANDS
+from omi.web.passkey import CHALLENGE_TTL_S, MAX_FAILURES, AuthError, Passkeys, PhoneStore, b64url, dns_name
+from omi.web.voice import PhoneVoice, VoiceSeat
 from omi.web.websocket import WebSocket, accept_key
 
 if TYPE_CHECKING:
@@ -67,7 +78,15 @@ KEEPALIVE_S = 30.0
 OUTBOX_LIMIT = 4000  # queued frames per phone before a phone that does not read is dropped
 DRAIN_SLACK_S = 1.0  # a reply counts as played this long after its expected end, ack or not
 MAX_UTTERANCE_S = 60.0  # a phone's push-to-talk is cut after this much audio or wall time
+# (in voice mode, an utterance this long is sent as it is)
 MAX_SAY_CHARS = 2000
+LOCKED_MAX_TEXT = 16384  # bytes of one message from a locked phone (an unlock is about 1 KB)
+PING_S = 20.0  # a ping goes to each phone this often...
+DEAD_S = 45.0  # ...and a phone silent this long (no pong, no anything) is gone, even if
+# its network vanished without closing the connection
+SWEEP_S = 30.0  # how often unlocked phones are checked (unlock ran out, passkey removed) and
+# the `tailscale serve` addresses are read again
+ORIGINS_REFRESH_S = 10.0  # an unknown origin re-reads `tailscale serve` at most this often
 INTERNAL_ERROR = "something went wrong on the PC"
 THEME_KEYS = {
     "background": "bg", "foreground": "fg", "lighter_background": "surface", "dark_background": "bg-deep",
@@ -135,6 +154,44 @@ async def tailnet_status() -> dict[str, Any]:
         return {}
 
 
+async def serve_status() -> dict[str, Any] | None:
+    """`tailscale serve status --json`, or None when it cannot be read."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "tailscale", "serve", "status", "--json", stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 5.0)
+        status = json.loads(out or b"{}")
+        return status if isinstance(status, dict) else None
+    except (OSError, TimeoutError, ValueError) as exc:
+        log.error("could not read the tailscale serve setup: %s", exc)
+        return None
+
+
+def page_origins(status: dict[str, Any], port: int) -> set[str]:
+    """The https origins `tailscale serve` publishes this server at: every "host:port"
+    whose handler proxies to 127.0.0.1:<port> (or localhost)."""
+    out: set[str] = set()
+    web = status.get("Web") if isinstance(status, dict) else None
+    for hostport, site in (web or {}).items() if isinstance(web, dict) else ():
+        handlers = site.get("Handlers") if isinstance(site, dict) else None
+        if not isinstance(hostport, str) or not isinstance(handlers, dict):
+            continue
+        for handler in handlers.values():
+            proxy = handler.get("Proxy") if isinstance(handler, dict) else None
+            if not isinstance(proxy, str):
+                continue
+            try:
+                target = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+                ours = target.hostname in ("127.0.0.1", "localhost", "::1") and target.port == port
+            except ValueError:
+                ours = False
+            if ours:
+                host = hostport.lower()
+                out.add("https://" + (host[:-4] if host.endswith(":443") else host))
+    return out
+
+
 def forwarded_for(req: Request) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """The connecting device's address as tailscaled wrote it (the last hop is its own)."""
     raw = req.headers.get(FORWARDED_HEADER, "").rsplit(",", 1)[-1].strip()
@@ -188,6 +245,16 @@ def _is_hex(value: str) -> bool:
     return value.startswith("#") and len(v) in (3, 6, 8) and all(c in "0123456789abcdefABCDEF" for c in v)
 
 
+def worker_jobs(session: Any, limit: int = 5) -> list[dict[str, str]]:
+    """The last few background worker jobs and how each is going, for hello."""
+    jobs = getattr(getattr(session, "worker", None), "jobs", None)
+    if not isinstance(jobs, dict):
+        return []
+    return [{"id": str(job_id), "task": str(j.get("task", "")), "state": str(j.get("state", "")),
+             "step": str(j.get("step", "")), "summary": str(j.get("summary", ""))}
+            for job_id, j in list(jobs.items())[-limit:] if isinstance(j, dict)]
+
+
 # --- audio to the phone ----------------------------------------------------------------
 
 
@@ -215,10 +282,11 @@ class PhoneOut:
 
     async def drain(self) -> None:
         try:
-            if self._t0 is None or self.client.closed:
+            if self._t0 is None or not self.client.listening:
                 return
             self.client.send({"event": "audio", "phase": "end", "seq": self.seq})
             budget = max(0.0, self._t0 + self._samples / self.rate - monotonic()) + DRAIN_SLACK_S
+            # Locking or leaving sets every played event: nobody hears the rest.
             waits = [asyncio.ensure_future(e.wait()) for e in (self._played, self._stopped, self.client.gone)]
             try:
                 await asyncio.wait(waits, timeout=budget, return_when=asyncio.FIRST_COMPLETED)
@@ -243,28 +311,67 @@ class RequestError(Exception):
 
 class WebClient:
     """One phone's WebSocket. Duck-types the daemon's Conn (send, abort) so it can sit in
-    the daemon's subscriber set and get every event."""
+    the daemon's subscriber set and get every event, but only once it is unlocked.
 
-    def __init__(self, daemon: Daemon, ws: WebSocket, login: str) -> None:
+    With passkeys on it starts locked: only WEB_AUTH_COMMANDS are handled, send() and
+    send_bytes() drop everything, and it is not a subscriber. Auth replies and errors go
+    through _reply(), which works either way. Commands for an unlocked phone are in
+    self._commands."""
+
+    def __init__(self, daemon: Daemon, ws: WebSocket, login: str, *, device: str = "",
+                 origins: Collection[str] = (), passkeys: Passkeys | None = None,
+                 seat: VoiceSeat | None = None) -> None:
         self.daemon = daemon
         self.ws = ws
         self.login = login
+        self.device = device  # the phone's tailnet address (X-Forwarded-For)
+        self.origins = origins  # the page's own origins: a passkey must have been used on one
+        self.passkeys = passkeys
+        self.unlocked = passkeys is None
         self.closed = False
         self.gone = asyncio.Event()
         self.played: dict[int, asyncio.Event] = {}
         self._seq = 0
-        self._utt: Any = None  # the session utterance this phone opened
+        self._utt: Any = None  # the session utterance this phone's push-to-talk opened
+        self.seat = seat or VoiceSeat()  # shared by all phones: who holds voice mode
+        self.voice: PhoneVoice | None = None  # this phone's hands-free listening, when on
         self._turns: set[asyncio.Task[Any]] = set()
         self._limit: asyncio.TimerHandle | None = None  # ends a push-to-talk that runs too long
         self._queue: asyncio.Queue[str | bytes | None] = asyncio.Queue(OUTBOX_LIMIT)
         self._pump = asyncio.create_task(self._run_pump())
+        self._voice_loading: asyncio.Task[None] | None = None  # voice_start loading the detector
+        # auth state of this connection
+        self._challenge: tuple[bytes, str, float] | None = None  # (bytes, "get"|"create", expires)
+        self._paired = False  # a pairing code was accepted: a register may follow
+        self._failures = 0
+        self._token: str | None = None  # sha256 of this connection's resume token
+        self._commands: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {
+            "lock": self._cmd_lock,
+            "ptt_start": self._cmd_ptt_start,
+            "ptt_stop": self._cmd_ptt_stop,
+            "say": self._cmd_say,
+            "stop": self._cmd_stop,
+            "confirm": self._cmd_confirm,
+            "played": self._cmd_played,
+            "voice_start": self._cmd_voice_start,
+            "voice_stop": self._cmd_voice_stop,
+            "sync": self._cmd_sync,
+        }
 
-    # Conn interface
+    # Conn interface: events reach the phone only once it is unlocked
     def send(self, obj: dict[str, Any]) -> bool:
+        if not self.unlocked:
+            return not self.closed
         return self._put(json.dumps(obj))
 
     def send_bytes(self, data: bytes) -> bool:
+        if not self.unlocked:
+            return not self.closed
         return self._put(data)
+
+    def _reply(self, obj: dict[str, Any]) -> bool:
+        """Auth events and errors: sent locked or not."""
+        return self._put(json.dumps(obj))
 
     def _put(self, item: str | bytes) -> bool:
         if self.closed:
@@ -278,10 +385,34 @@ class WebClient:
             return False
 
     def abort(self) -> None:
+        """Drop the connection now. abort(), not close(): close() waits to send what is
+        queued, which never happens on a connection whose network is gone."""
         self.closed = True
         self.gone.set()
         self._pump.cancel()
-        self.ws.writer.close()
+        self.ws.writer.transport.abort()
+
+    @property
+    def listening(self) -> bool:
+        """Someone is there to hear this phone's audio."""
+        return self.unlocked and not self.closed
+
+    @property
+    def turn_running(self) -> bool:
+        """A turn this phone started is still going (thinking, acting or speaking)."""
+        return any(not t.done() for t in self._turns)
+
+    async def _keepalive(self) -> None:
+        while not self.closed:
+            await asyncio.sleep(PING_S)
+            if monotonic() - self.ws.last_seen > DEAD_S:
+                log.info("a phone stopped answering; dropping its connection")
+                self.abort()
+                return
+            try:
+                await asyncio.wait_for(self.ws.ping(), PING_S)
+            except (ConnectionError, TimeoutError, RuntimeError):
+                pass
 
     async def _run_pump(self) -> None:
         try:
@@ -292,6 +423,12 @@ class WebClient:
         finally:
             self.closed = True
             self.gone.set()
+
+    async def _flush(self, timeout: float = 1.0) -> None:
+        """Let what is queued reach the phone before the socket closes."""
+        end = monotonic() + timeout
+        while not self._queue.empty() and not self.closed and monotonic() < end:
+            await asyncio.sleep(0.01)
 
     # session side
     @property
@@ -304,90 +441,326 @@ class WebClient:
         return self._utt is not None and getattr(self.session, "_utt", None) is self._utt
 
     async def serve(self) -> None:
-        s = self.session
-        self.daemon._subs.add(self)
-        self.send({"event": "hello", "name": self.daemon.cfg.name, "state": s.state.value,
-                   "confirm": s.pending_confirm, "ready": self.daemon.ready.is_set()})
+        if self.unlocked:
+            self._join()
+        else:
+            self._send_auth()
+        keepalive = asyncio.create_task(self._keepalive())
         try:
             while (msg := await self.ws.recv()) is not None:
                 if isinstance(msg, bytes):
-                    if self._owns_utterance():
-                        if self._utt.samples + len(msg) // 2 > MAX_UTTERANCE_S * 16000:
-                            await self._drop_utterance("talked for too long; that was not sent")
-                        else:
-                            s.feed_audio(decode_mic(msg))
-                    continue
-                try:
-                    req = json.loads(msg)
-                    if not isinstance(req, dict):
-                        raise ValueError
-                except ValueError:
-                    self.send({"event": "error", "text": "malformed JSON"})
-                    continue
-                try:
-                    await self.handle(req)
-                except RequestError as exc:
-                    self.send({"event": "error", "text": str(exc), "cmd": req.get("cmd")})
-                except Exception:
-                    log.exception("phone request failed: %r", req.get("cmd"))
-                    self.send({"event": "error", "text": INTERNAL_ERROR, "cmd": req.get("cmd")})
+                    if self.unlocked:
+                        await self._audio(msg)
+                    continue  # a locked phone's audio goes nowhere
+                await self._text(msg)
+                if self._failures >= MAX_FAILURES:
+                    log.warning("closing a phone connection after %d failed unlock attempts", self._failures)
+                    await self._flush()
+                    break
         finally:
-            self.daemon._subs.discard(self)
-            self._cancel_limit()
-            if self._owns_utterance():
-                self._utt = None
-                await s.cancel_utterance()
+            keepalive.cancel()
+            self.unlocked = False
+            self._mute()
+            await self._leave()
+            if self.passkeys is not None:
+                self.passkeys.release(self._token, self)
             await self.ws.close()
             self.closed = True
             self.gone.set()
             self._pump.cancel()
 
+    async def _text(self, msg: str) -> None:
+        if not self.unlocked and len(msg) > LOCKED_MAX_TEXT:
+            self._failures += 1  # nothing a locked phone may send is this big
+            self._reply({"event": "error", "text": "message too large"})
+            return
+        try:
+            req = json.loads(msg)
+            if not isinstance(req, dict):
+                raise ValueError
+        except (ValueError, RecursionError):  # RecursionError: nested too deep
+            self._reply({"event": "error", "text": "malformed JSON"})
+            return
+        try:
+            await self.handle(req)
+        except RequestError as exc:
+            self._reply({"event": "error", "text": str(exc), "cmd": req.get("cmd")})
+        except Exception:
+            log.exception("phone request failed: %r", req.get("cmd"))
+            self._reply({"event": "error", "text": INTERNAL_ERROR, "cmd": req.get("cmd")})
+
+    def _join(self) -> None:
+        """Unlocked: become a subscriber and say hello."""
+        s = self.session
+        self.daemon._subs.add(self)
+        self.send({"event": "hello", "name": self.daemon.cfg.name, "state": s.state.value,
+                   "confirm": s.pending_confirm, "ready": self.daemon.ready.is_set(), "jobs": worker_jobs(s)})
+
+    async def _leave(self) -> None:
+        """Stop being a subscriber and let go of a half-said utterance (locked or gone).
+        Turns already running finish on the PC."""
+        await self._voice_off("disconnected")  # a lock turns it off first
+        self.daemon._subs.discard(self)
+        self._cancel_limit()
+        if self._owns_utterance():
+            self._utt = None
+            await self.session.cancel_utterance()
+
+    async def _audio(self, msg: bytes) -> None:
+        if self.voice is not None:
+            self.voice.feed(decode_mic(msg))
+        elif self._owns_utterance():
+            if self._utt.samples + len(msg) // 2 > MAX_UTTERANCE_S * 16000:
+                await self._drop_utterance("talked for too long; that was not sent")
+            else:
+                self.session.feed_audio(decode_mic(msg))
+
     async def handle(self, req: dict[str, Any]) -> None:
         cmd = req.get("cmd")
         if cmd not in WEB_COMMANDS:
-            raise RequestError(f"unknown command: {cmd}")
-        if self.daemon.in_voice_call and cmd in ("ptt_start", "ptt_stop", "say", "stop"):
+            raise RequestError("locked" if not self.unlocked else f"unknown command: {cmd}")
+        if cmd in WEB_AUTH_COMMANDS:
+            if self.passkeys is None:
+                raise RequestError("passkeys are off")
+            if self.unlocked:
+                raise RequestError("already unlocked")
+            await self._authenticate(cmd, req)
+            return
+        if not self.unlocked:
+            raise RequestError("locked")
+        if self.daemon.in_voice_call and cmd in ("ptt_start", "ptt_stop", "say", "stop", "voice_start"):
             raise RequestError(CALL_BUSY)
+        await self._commands[cmd](req)
+
+    # --- locked: unlock, resume, pair, register ------------------------------------
+
+    def _new_challenge(self, kind: str) -> str:
+        assert self.passkeys is not None
+        raw = secrets.token_bytes(32)
+        self._challenge = (raw, kind, self.passkeys.clock() + CHALLENGE_TTL_S)
+        return b64url(raw)
+
+    def _take_challenge(self, kind: str) -> bytes:
+        """The challenge this connection was given, used up whether or not it matches."""
+        assert self.passkeys is not None
+        issued, self._challenge = self._challenge, None
+        if issued is None or issued[1] != kind:
+            raise AuthError("wrong challenge")
+        if self.passkeys.clock() > issued[2]:
+            raise AuthError("challenge expired")
+        return issued[0]
+
+    def _send_auth(self, error: str | None = None) -> None:
+        assert self.passkeys is not None
+        creds = self.passkeys.credentials(self.login)
+        ev: dict[str, Any] = {"event": "auth", "need": "unlock" if creds else "pair", "rp_id": self.passkeys.rp_id,
+                              "challenge": self._new_challenge("get"), "credentials": creds}
+        if error:
+            ev["error"] = error
+        self._reply(ev)
+
+    async def _authenticate(self, cmd: str, req: dict[str, Any]) -> None:
+        pk = self.passkeys
+        assert pk is not None
+        try:
+            if cmd == "pair_request":
+                try:
+                    pk.new_code(self.device or "an unknown device")
+                except AuthError as exc:  # the rate limit; not a failed attempt
+                    self._send_auth(str(exc))
+                    return
+                self._reply({"event": "pair", "phase": "code_sent"})
+                return
+            if cmd == "pair":
+                self._paired = False
+                pk.take_code(req.get("code"), self.device or "an unknown device")
+                self._paired = True
+                self._reply({"event": "pair", "phase": "register", "challenge": self._new_challenge("create"),
+                             "rp_id": pk.rp_id, "user_id": b64url(secrets.token_bytes(16)),
+                             "user_name": self.login, "exclude": pk.credentials(self.login)})
+                return
+            if cmd == "resume":
+                token, digest, left_behind = pk.resume(req.get("token"), self.login, self)
+                if left_behind is not None and not left_behind.closed:
+                    # The phone came back on a new connection while its old one still
+                    # looks open (its network changed): that one is dead, drop it.
+                    log.info("a phone came back on a new connection; dropping its old one")
+                    left_behind.abort()
+            elif cmd == "unlock":
+                challenge = self._take_challenge("get")
+                cred = pk.verify_unlock(req, login=self.login, origins=self.origins, challenge=challenge)
+                token, digest = pk.issue(self.login, cred, self)
+            else:  # register
+                if not self._paired:
+                    raise AuthError("enter a pairing code first")
+                self._paired = False
+                challenge = self._take_challenge("create")
+                cred = pk.verify_register(req, login=self.login, origins=self.origins, challenge=challenge)
+                token, digest = pk.issue(self.login, cred, self)
+        except AuthError as exc:
+            self._failures += 1
+            log.warning("phone %s refused (%d of %d): %s", cmd, self._failures, MAX_FAILURES, exc)
+            self._send_auth(str(exc))
+            return
+        self._token, self._failures, self._challenge = digest, 0, None
+        self.unlocked = True
+        self._reply({"event": "unlocked", "token": token, "lock_after_s": pk.lock_after_s})
+        self._join()
+
+    async def _cmd_lock(self, req: dict[str, Any]) -> None:
+        if self.passkeys is None:
+            raise RequestError("passkeys are off")
+        await self.relock()
+
+    async def relock(self, error: str | None = None) -> None:
+        """Lock this phone again (it asked, its unlock ran out, or its passkey was
+        removed): forget its token, stop sending it anything and ask for a fingerprint."""
+        if self.passkeys is None or not self.unlocked:
+            return
+        await self._voice_off("stopped")  # while the phone can still be told
+        self.passkeys.forget(self._token)
+        self._token = None
+        self.unlocked = False
+        self._mute()
+        await self._leave()
+        self._send_auth(error)
+
+    def _mute(self) -> None:
+        """Nobody hears this phone's replies any more: let their drains end now."""
+        for ev in self.played.values():
+            ev.set()
+
+    # --- unlocked: talking ----------------------------------------------------------
+
+    async def _cmd_ptt_start(self, req: dict[str, Any]) -> None:
+        if self.voice is not None:
+            raise RequestError("voice mode is on")
         s = self.session
-        if cmd == "ptt_start":
-            await self.daemon.release_mic()  # the desktop key's capture must not feed this one
-            await s.begin_utterance()  # talks over the assistant
-            self._utt = getattr(s, "_utt", None)
-            self._cancel_limit()
-            # A phone that drops off the network while holding talk sends nothing more.
-            self._limit = asyncio.get_running_loop().call_later(
-                MAX_UTTERANCE_S, lambda utt=self._utt: self._spawn(self._expire(utt)))
-        elif cmd == "ptt_stop":
-            self._cancel_limit()
-            if not self._owns_utterance():
-                self._utt = None
-                raise RequestError("not listening")
+        await self.daemon.release_mic()  # the desktop key's capture must not feed this one
+        await s.begin_utterance()  # talks over the assistant
+        self._utt = getattr(s, "_utt", None)
+        self._cancel_limit()
+        # A phone that drops off the network while holding talk sends nothing more.
+        self._limit = asyncio.get_running_loop().call_later(
+            MAX_UTTERANCE_S, lambda utt=self._utt: self._spawn(self._expire(utt)))
+
+    async def _cmd_ptt_stop(self, req: dict[str, Any]) -> None:
+        self._cancel_limit()
+        if not self._owns_utterance():
             self._utt = None
-            self._spawn(self._turn(None))
-        elif cmd == "say":
-            text = req.get("text")
-            if not isinstance(text, str) or not text.strip():
-                raise RequestError("say needs non-empty text")
-            if len(text) > MAX_SAY_CHARS:
-                raise RequestError(f"say text is limited to {MAX_SAY_CHARS} characters")
-            self._spawn(self._turn(text))
-        elif cmd == "stop":
-            self._cancel_limit()
-            if self._owns_utterance():
-                self._utt = None
-                await s.cancel_utterance()
-            await s.stop()
-        elif cmd == "confirm":
-            answer, cid = req.get("answer"), req.get("id")
-            if not isinstance(answer, bool) or not isinstance(cid, str) or not cid:
-                raise RequestError("confirm needs answer true or false and the question's id")
-            if not s.answer(answer, cid):
-                raise RequestError("nothing to confirm" if s.pending_confirm is None
-                                   else "that question is no longer the one waiting")
-        elif cmd == "played":
-            ev = self.played.get(req.get("seq"))  # type: ignore[arg-type]
-            if ev is not None:
-                ev.set()
+            raise RequestError("not listening")
+        self._utt = None
+        self._spawn(self._turn(None))
+
+    async def _cmd_say(self, req: dict[str, Any]) -> None:
+        text = req.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise RequestError("say needs non-empty text")
+        if len(text) > MAX_SAY_CHARS:
+            raise RequestError(f"say text is limited to {MAX_SAY_CHARS} characters")
+        self._spawn(self._turn(text))
+
+    async def _cmd_stop(self, req: dict[str, Any]) -> None:
+        s = self.session
+        self._cancel_limit()
+        if self._owns_utterance():
+            self._utt = None
+            await s.cancel_utterance()
+        await s.stop()
+
+    async def _cmd_confirm(self, req: dict[str, Any]) -> None:
+        s = self.session
+        answer, cid = req.get("answer"), req.get("id")
+        if not isinstance(answer, bool) or not isinstance(cid, str) or not cid:
+            raise RequestError("confirm needs answer true or false and the question's id")
+        if not s.answer(answer, cid):
+            raise RequestError("nothing to confirm" if s.pending_confirm is None
+                               else "that question is no longer the one waiting")
+
+    async def _cmd_played(self, req: dict[str, Any]) -> None:
+        ev = self.played.get(req.get("seq"))  # type: ignore[arg-type]
+        if ev is not None:
+            ev.set()
+
+    # --- unlocked: hands-free voice mode ----------------------------------------------
+
+    async def _cmd_voice_start(self, req: dict[str, Any]) -> None:
+        if self.voice is not None:
+            self.send({"event": "voice", "phase": "on"})
+            return
+        if self._voice_loading is not None:
+            return  # "on" follows once the detector is loaded
+        seat = self.seat
+        holder = seat.holder
+        if holder is not None and holder is not self and holder.closed:
+            await holder._voice_off("disconnected")  # a dropped phone whose leaving is still under way
+        if seat.holder is not None and seat.holder is not self:
+            self.send({"event": "voice", "phase": "off", "reason": "busy"})
+            return
+        seat.holder = self
+        self._cancel_limit()
+        if self._owns_utterance():  # a push-to-talk still held
+            self._utt = None
+            await self.session.cancel_utterance()
+        # Loading the detector can take a while (the model downloads on first use); the
+        # phone's other messages, voice_stop included, are handled meanwhile.
+        self._voice_loading = asyncio.create_task(self._voice_load())
+
+    async def _voice_load(self) -> None:
+        seat = self.seat
+        try:
+            detector = await asyncio.to_thread(seat.detector_factory, self.daemon.cfg.wake.silence_ms)
+        except Exception:
+            log.exception("could not load the speech detector for phone voice mode")
+            detector = None
+        if self._voice_loading is not asyncio.current_task():
+            return  # voice_stop, lock or leaving came first
+        self._voice_loading = None
+        if self.closed or not self.unlocked or seat.holder is not self:
+            if seat.holder is self:
+                seat.holder = None
+            return
+        if detector is None or self.daemon.in_voice_call:  # or a call started while it loaded
+            seat.holder = None
+            self.send({"event": "voice", "phase": "off", "reason": "error" if detector is None else "busy"})
+            return
+        self.voice = PhoneVoice(self, detector, max_samples=int(MAX_UTTERANCE_S * 16000), on_end=self._voice_off)
+        self.voice.start()
+        log.info("phone voice mode on")
+        self.send({"event": "voice", "phase": "on"})
+
+    async def _cmd_voice_stop(self, req: dict[str, Any]) -> None:
+        if self.voice is None and self._voice_loading is None:
+            self.send({"event": "voice", "phase": "off", "reason": "stopped"})
+        await self._voice_off("stopped")
+
+    async def _voice_off(self, reason: str) -> None:
+        """Stop this phone's voice mode (on, or still loading) and tell it why. A turn it
+        started goes on."""
+        loading, self._voice_loading = self._voice_loading, None
+        if loading is not None:
+            loading.cancel()
+        voice, self.voice = self.voice, None
+        if voice is None and loading is None:
+            return
+        if self.seat.holder is self:
+            self.seat.holder = None
+        if voice is not None:
+            await voice.close()
+        log.info("phone voice mode off: %s", reason)
+        self.send({"event": "voice", "phase": "off", "reason": reason})
+
+    # --- unlocked: catching up after a drop ------------------------------------------
+
+    async def _cmd_sync(self, req: dict[str, Any]) -> None:
+        after = req.get("after", 0)
+        if not isinstance(after, int) or isinstance(after, bool) or after < 0:
+            raise RequestError("sync needs after: the last n seen, or 0")
+        ring = self.daemon.ring
+        events, gap = ring.since(after)
+        for ev in events:
+            self.send(ev)
+        self.send({"event": "synced", "last": ring.last, "gap": gap})
 
     def _cancel_limit(self) -> None:
         if self._limit is not None:
@@ -404,10 +777,11 @@ class WebClient:
         if self._utt is utt and self._owns_utterance():
             await self._drop_utterance("talked for too long; that was not sent")
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn(self, coro: Any) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)
         self._turns.add(task)
         task.add_done_callback(self._turns.discard)
+        return task
 
     async def _turn(self, text: str | None) -> None:
         """One turn whose reply plays on this phone."""
@@ -475,6 +849,8 @@ class WebServer:
         own_ips: set[str] | None = None,
         peer_ok: Callable[[socket.socket], bool] | None = None,
         host: str = "127.0.0.1",
+        phones: Path | None = None,
+        serve_status_fn: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
     ) -> None:
         self.daemon = daemon
         self.cfg = cfg
@@ -485,8 +861,22 @@ class WebServer:
         self.host = host
         self.port = cfg.port
         self.clients: set[WebClient] = set()
+        self.voice = VoiceSeat()  # one phone at a time talks hands-free
+        # The page's own origins: web.origins plus what `tailscale serve` publishes. One set,
+        # updated in place: every connection checks passkeys against the current one.
+        self._configured = {o.strip().rstrip("/") for o in cfg.origins if o.strip()}
+        self._published: set[str] = set()
+        self.origins: set[str] = set(self._configured)
+        self._serve_status = serve_status_fn or serve_status
+        self._origins_read = -1e9
+        self.passkeys: Passkeys | None = None
+        if cfg.passkey:
+            self.passkeys = Passkeys(rp_id=cfg.rp_id.strip().lower(), lock_after_s=cfg.lock_after_s,
+                                     max_unlock_s=cfg.max_unlock_s,
+                                     store=PhoneStore(phones))
         self._server: asyncio.Server | None = None
         self._conns: set[asyncio.Task[Any]] = set()
+        self._sweeper: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         status: dict[str, Any] | None = None
@@ -497,16 +887,69 @@ class WebServer:
                 if owner := owner_login(status):
                     self.logins = {owner}
         if self.own_ips is None:
-            self.own_ips = own_addresses(status if status is not None else await tailnet_status())
-        if not self.logins:
-            self.daemon.errors["web"] = "no Tailscale login is allowed; the phone page refuses everyone"
-        elif not self.own_ips:
-            self.daemon.errors["web"] = "could not read this PC's tailnet addresses; the phone page refuses everyone"
+            status = status if status is not None else await tailnet_status()
+            self.own_ips = own_addresses(status)
+        if self.passkeys is not None and not self.passkeys.rp_id:
+            status = status if status is not None else await tailnet_status()
+            self.passkeys.rp_id = dns_name(status)
         self._server = await asyncio.start_server(self._conn, self.host, self.port, limit=MAX_HEAD)
         self.port = self._server.sockets[0].getsockname()[1]
-        log.info("phone page on http://%s:%d", self.host, self.port)
+        await self._read_origins()
+        self._sweeper = asyncio.create_task(self._sweep())
+        log.info("phone page on http://%s:%d for %s", self.host, self.port, ", ".join(sorted(self.origins)) or "nobody")
+
+    def _problem(self) -> str | None:
+        if not self.logins:
+            return "no Tailscale login is allowed; the phone page refuses everyone"
+        if not self.own_ips:
+            return "could not read this PC's tailnet addresses; the phone page refuses everyone"
+        if not self.origins:
+            return (f"`tailscale serve` does not lead to port {self.port} and web.origins is empty; "
+                    "the phone page refuses everyone")
+        if self.passkeys is not None and not self.passkeys.rp_id:
+            return "could not read this PC's Tailscale name; phones cannot unlock the page"
+        return None
+
+    async def _read_origins(self) -> None:
+        """The addresses `tailscale serve` publishes this server at, plus web.origins.
+        They can change while the daemon runs, so an unknown origin reads them again (now
+        and then), and one no longer published stops counting."""
+        self._origins_read = monotonic()
+        status = await self._serve_status()
+        if status is not None:  # unreadable for a moment: keep what was found before
+            self._published = page_origins(status, self.port)
+        self.origins.clear()
+        self.origins.update(self._configured | self._published)
+        problem = self._problem()
+        if problem is not None:
+            self.daemon.errors["web"] = problem
+        else:
+            self.daemon.errors.pop("web", None)
+
+    async def _sweep(self) -> None:
+        """Now and then: follow `tailscale serve` changes and lock phones that must be."""
+        while True:
+            await asyncio.sleep(SWEEP_S)
+            try:
+                await self._read_origins()
+                await self.recheck()
+            except Exception:
+                log.exception("checking the phone page failed")
+
+    async def recheck(self) -> None:
+        """Lock again every phone whose unlock ran out (web.max_unlock_s) or whose passkey
+        is no longer paired (`omi phone remove` asks for this at once)."""
+        if self.passkeys is None:
+            return
+        for c in list(self.clients):
+            if c.unlocked and not c.closed and (why := self.passkeys.check(c._token)) is not None:
+                log.warning("locking a phone again: %s", why)
+                await c.relock(why)
 
     async def close(self) -> None:
+        if self._sweeper is not None:
+            self._sweeper.cancel()
+            self._sweeper = None
         if self._server is not None:
             self._server.close()
             self._server = None
@@ -530,9 +973,13 @@ class WebServer:
             return "not an allowed Tailscale login"
         return None
 
-    def origin_ok(self, req: Request) -> bool:
-        origin, host = req.headers.get("origin", ""), req.headers.get("host", "")
-        return bool(origin) and (origin in self.cfg.origins or (bool(host) and origin == f"https://{host}"))
+    async def origin_ok(self, req: Request) -> bool:
+        origin = req.headers.get("origin", "")
+        if not origin:
+            return False
+        if origin not in self.origins and monotonic() - self._origins_read > ORIGINS_REFRESH_S:
+            await self._read_origins()
+        return origin in self.origins
 
     async def _conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -597,7 +1044,7 @@ class WebServer:
             await _respond(writer, 400, b"websocket upgrade expected")
             writer.close()
             return
-        if not self.origin_ok(req):
+        if not await self.origin_ok(req):
             log.warning("phone page refused a websocket from origin %r", h.get("origin"))
             await _respond(writer, 403, b"origin not allowed")
             writer.close()
@@ -610,7 +1057,9 @@ class WebServer:
         sock = writer.get_extra_info("socket")
         if sock is not None:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        client = WebClient(self.daemon, WebSocket(reader, writer), h.get(LOGIN_HEADER, ""))
+        client = WebClient(self.daemon, WebSocket(reader, writer), h.get(LOGIN_HEADER, ""),
+                           device=str(forwarded_for(req) or ""), origins=self.origins,
+                           passkeys=self.passkeys, seat=self.voice)
         self.clients.add(client)
         try:
             await client.serve()
