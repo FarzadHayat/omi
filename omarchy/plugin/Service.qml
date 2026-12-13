@@ -23,6 +23,7 @@ Item {
   property string lastProgress: ""   // current background action label
   property var mascot: null          // { action, x, y, w, h, label, duration } while pointing/moving
   property bool overlayHidden: false  // Omi is capturing the screen: keep the companion off it
+  property bool phoneInUse: false  // the user talks to Omi on a phone: the companion keeps out of it
   // Look to talk tuning, shown large in the middle of the screen while it runs
   property bool tuning: false
   property string tuneTitle: ""
@@ -128,6 +129,8 @@ Item {
       }
     } else if (ev === "overlay") {
       overlayHidden = msg.hidden === true
+    } else if (ev === "phone") {
+      phoneInUse = msg.in_use === true
     } else if (ev === "mascot") {
       var m = Model.mascotOf(msg)
       mascot = m
@@ -177,6 +180,7 @@ Item {
       phase = Model.knownState(msg.state)
       updateVoiceCall(msg.voice_call)
       overlayHidden = msg.overlay_hidden === true
+      phoneInUse = msg.phone === true
       confirm = Model.confirmOf(msg.confirm)
       if (typeof msg.talker === "string") talker = msg.talker
       if (msg.engines) {
@@ -416,6 +420,7 @@ Item {
           root.confirm = null
           root.mascot = null
           root.tuning = false
+          root.phoneInUse = false
           root.updateVoiceCall(null)
         }
       }

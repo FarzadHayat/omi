@@ -237,6 +237,7 @@ class _Speaker:
 @dataclass
 class _Turn:
     sink: EmitFn | None = None
+    out: AudioOut | None = None  # where its reply plays, known from the start
     task: asyncio.Task[TurnResult] | None = None
     speaker: _Speaker | None = None
     cancelled: bool = False
@@ -330,15 +331,32 @@ class Session:
         self._pending_done: list[str] = []
         # A live call that can say a finished job's summary itself; True when it took it.
         self.report_done: Callable[[str], Awaitable[bool]] | None = None
+        # The user is talking to Omi on a phone (Daemon.phone_in_use): nothing Omi does
+        # by itself, outside a turn, may sound or speak on the PC.
+        self.elsewhere: Callable[[], bool] = lambda: False
         self._last_progress = -1e9
         self._last_activity = monotonic()
         self._bg: set[asyncio.Task[Any]] = set()
         self._memory_write: asyncio.Future[Any] | None = None
         self._loops: list[asyncio.Task[None]] = []
 
-    def _sfx(self, name: str, quiet: bool = False) -> None:
-        if not quiet and self.play_sfx is not None:
-            self.play_sfx(name)
+    def _sfx(self, name: str, quiet: bool = False, out: AudioOut | None = None) -> None:
+        """A sound on the PC speakers. A turn's sounds go with its voice (out), so a
+        reply that plays on a phone has none here; one outside a turn (finished work)
+        is skipped while the user is on the phone."""
+        if quiet or self.play_sfx is None:
+            return
+        if (out is not self.out) if out is not None else self.elsewhere():
+            return
+        self.play_sfx(name)
+
+    def turn_out(self) -> AudioOut | None:
+        """Where the running turn's voice plays (also while it still listens or thinks),
+        or None outside a turn."""
+        turn = self._turn
+        if turn is not None and turn.task is not None and not turn.task.done():
+            return turn.out
+        return None
 
     # --- lifecycle ---------------------------------------------------------------
 
@@ -398,10 +416,10 @@ class Session:
             listen, note = None, CANCELLED_NOTE
         async with self._start_lock:
             await self.stop()
-            turn = _Turn(sink=sink)
+            turn = _Turn(sink=sink, out=out or self.out)
             self._turn = turn
             turn.task = asyncio.create_task(
-                self._run(turn, text, listen, out or self.out, quiet, t0, note=note, stt_ms=stt_ms))
+                self._run(turn, text, listen, turn.out, quiet, t0, note=note, stt_ms=stt_ms))
         # Shielded: a client hanging up does not cancel the turn; stop() does.
         return await asyncio.shield(turn.task)
 
@@ -594,7 +612,7 @@ class Session:
                 route = self._route(user_text)
                 timing["route_ms"] = ms()
                 if listen is not None and (route is None or route.tool not in ("stop", "goodbye")):
-                    self._sfx("heard", quiet)
+                    self._sfx("heard", quiet, out)
                 if route is not None:
                     timing["path"] = "router"
                     turn.goodbye = route.tool == "goodbye"
@@ -620,7 +638,7 @@ class Session:
         if timing["total_ms"] is None:
             timing["total_ms"] = ms()
         if error and not turn.cancelled:
-            self._sfx("error", quiet)
+            self._sfx("error", quiet, out)
         return await self._finish_turn(turn, user_text, speaker, timing, error)
 
     def _route(self, text: str) -> Any:
@@ -680,7 +698,7 @@ class Session:
                         timing["first_text_ms"] = ms()
                     say(chunker.feed(ev.text))
                 elif isinstance(ev, ToolStart):
-                    self._sfx("acting", quiet)
+                    self._sfx("acting", quiet, speaker.out)
                     await self._set_state(State.ACTING, turn)
                     await self._emit_turn(turn, {"event": "tool", "phase": "start", "name": ev.name, "args": ev.args})
                 elif isinstance(ev, ToolEnd):
@@ -792,8 +810,8 @@ class Session:
             if detail:
                 event["detail"] = detail
             await self._emit_turn(turn, event)
-            if speak:
-                self._sfx("confirm")
+            if speak:  # out loud where the running turn speaks, else on the PC
+                self._sfx("confirm", out=self.turn_out() or self.out)
                 self._ask_aloud(question)
             return await asyncio.wait_for(asyncio.shield(fut), self.confirm_timeout)
         except TimeoutError:
@@ -897,7 +915,10 @@ class Session:
         self._after_idle()
 
     def _can_narrate(self) -> bool:
-        return self.state is State.IDLE and self._turn is None and (self._narration is None or self._narration.done())
+        """Omi may speak on its own (progress, finished work) now. Not while the user is
+        on the phone: what is left waits for the PC to be free again."""
+        return (self.state is State.IDLE and self._turn is None and not self.elsewhere()
+                and (self._narration is None or self._narration.done()))
 
     def _after_idle(self) -> None:
         """Speak finished-job summaries as soon as nothing else is going on."""

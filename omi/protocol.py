@@ -29,6 +29,7 @@ Client sends one request object per line:
                                          replies {"ok": true, "result": {"ok": ..., "text": ...}}
     {"cmd": "status"}                    reply with one status object; it includes
                                          "confirm": {"id", "question", "detail"} or null,
+                                         "phone": true|false (as the phone event below),
                                          and "errors": {component: message}
     {"cmd": "set", "key": "brain.talker", "value": "claude"}  change a setting live
     {"cmd": "overlay", "action": "hide"} hide the on-screen companion while Omi captures the
@@ -61,6 +62,13 @@ Events (each has "event"):
     {"event": "confirm_request", "question": "...", "id": "...", "detail": "..."}
     {"event": "progress", "text": "..."}          background worker narration
     {"event": "overlay", "hidden": true}           hide (or show again) the on-screen companion
+    {"event": "phone", "in_use": true}             the user started (or, false, stopped) talking
+        to Omi on a phone: a phone's live call (also while a dropped phone may rejoin it)
+        or a phone holding voice mode (and a turn it started there, to its end). Meanwhile
+        the desktop starts nothing by itself: no wake word or look to talk, no companion
+        for Omi's turns (it still points and tunes look to talk), no sounds or speech on
+        the PC that the phone caused. A turn the user starts at the PC (push-to-talk,
+        typed) is the PC's: false while it runs, true again after
     {"event": "timing", ...}                      per-turn latency trace, ms from end of speech:
         stt_ms, route_ms, first_text_ms, first_audio_ms (first audio handed to the
         output device), action_ms, brain_done_ms (reply fully generated), total_ms
@@ -184,7 +192,7 @@ the phone's own number for the call: every "call" event about it carries it back
 
         {"event": "call", "phase": "connect", "mode": "phone", "url": "<signed wss URL>",
          "init": {"type": "conversation_initiation_client_data",
-                  "conversation_config_override"?: {"tts": {"voice_id": "..."}}},
+                  "conversation_config_override"?: {"tts": {"voice_id"?: "...", "speed"?: n}}},
          "after": [{"type": "contextual_update", "text": "..."},
                    {"type": "user_message", "text": "..."}?]}
 
@@ -215,7 +223,10 @@ the phone's own number for the call: every "call" event about it carries it back
 
     (the PC never hands it any other type). The PC runs tools and confirmations, records
     transcripts and shows the call (voice_call events, to every subscriber) as for a
-    desktop call. A voice change applies from the next call.
+    desktop call. voice_id and speed are the voice and tts.speed picked in Omi (speed
+    clamped to the 0.7 to 1.2 ElevenLabs takes, and left out at 1.0), sent only once the
+    agent allows overriding them (call_setup, or the daemon at start). A change of
+    either applies from the next call.
 
     pc mode, otherwise: {"event": "call", "phase": "connect", "mode": "pc"}, then voice mode
     as with voice_start (its "voice" events follow), and the phone streams binary mic
@@ -260,4 +271,4 @@ COMMANDS = ("say", "wav", "ptt_start", "ptt_stop", "stop", "call_start", "call_s
 # What the on-screen Omi shows at a spot (mascot command and event): point at it,
 # follow a cursor move, click it, type into it or scroll it; clear removes it.
 MASCOT_ACTIONS = ("point", "move", "click", "type", "scroll", "clear")
-EVENTS = ("state", "voice_call", "transcript", "speech", "tool", "confirm_request", "progress", "mascot", "overlay", "cursor", "wake", "settings", "timing")
+EVENTS = ("state", "voice_call", "transcript", "speech", "tool", "confirm_request", "progress", "mascot", "overlay", "cursor", "wake", "settings", "timing", "phone")

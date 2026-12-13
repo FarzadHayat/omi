@@ -116,7 +116,9 @@ Talk naturally and interrupt by speaking. Say “hang up”, use **Stop** in the
 
 The hosted agent streams its own voice and can call Omi’s desktop tools, memory, and background worker. Approve sensitive actions in Omi’s panel or with `omi yes`. Omi saves call transcripts through its usual local memory. The microphone streams to ElevenLabs while the call is open and the agent’s retention settings apply. Only My Voice and Look to Talk control entry into the call.
 
-Use **Settings → Speech speed** to change playback pace during a live call. This preserves the voice’s pitch and requires `libsonic` for speeds other than 1x.
+Use **Settings → Speech speed** to change playback pace during a live call. This preserves the voice’s pitch and requires `libsonic` for speeds other than 1x. A call from the phone speaks at the same speed from its start, within the 0.7x to 1.2x ElevenLabs allows; a change applies from the next call.
+
+While you talk to Omi on the phone (a call, or Voice mode), the desktop stays quiet: Wake and Look to Talk pause, the on-screen companion stays hidden, and the PC plays no sounds or speech for it. They come back when you hang up or turn Voice mode off. Using Omi at the PC still works as usual.
 
 ## Testing speech and Look to Talk
 

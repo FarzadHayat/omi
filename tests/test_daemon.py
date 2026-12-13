@@ -240,7 +240,7 @@ async def test_changing_voice_mid_call_calls_back_in_that_voice(daemon, monkeypa
     d.factories["tts.voice"] = new_tts
     d.cfg.elevenlabs.agent_id = "agent_fixture"
     d.cfg.tts.engine = "elevenlabs"
-    d._call_voice_ok = True
+    d._overrides_agent = "agent_fixture"
     d.call_mic = FakeAudioIn
     await d.ready.wait()
     await d._start_voice_call(quiet=True)

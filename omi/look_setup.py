@@ -39,6 +39,7 @@ class GuidedSetup:
         self.task: asyncio.Task | None = None
         self.title = TITLE
         self.saved = False  # the new numbers are in, so stopping now keeps them
+        self.holds_mic = False  # the hands-free listener rests meanwhile (Daemon._sync_listener)
 
     @property
     def running(self) -> bool:
@@ -85,11 +86,11 @@ class GuidedSetup:
             await asyncio.sleep(0.1)
         await self.session.finish_speaking()
         wake = self.daemon.wake
-        was_running = bool(wake is not None and wake.active)
-        if was_running:
-            await wake.stop()
+        self.holds_mic = True
         self.saved = False
         try:
+            if wake is not None:
+                await self.daemon._sync_listener()
             await self._run()
         except asyncio.CancelledError:
             with contextlib.suppress(Exception):
@@ -101,9 +102,10 @@ class GuidedSetup:
             with contextlib.suppress(Exception):
                 await self.say("Sorry, the setup hit a problem. Nothing was changed.")
         finally:
-            if was_running:
+            self.holds_mic = False
+            if wake is not None:  # back as configured, unless a phone took over meanwhile
                 with contextlib.suppress(Exception):
-                    await wake.start()
+                    await self.daemon._sync_listener()
             self.title = TITLE
             with contextlib.suppress(Exception):
                 await self.daemon.broadcast({"event": "progress", "text": ""})

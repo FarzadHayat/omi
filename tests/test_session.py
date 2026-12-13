@@ -277,6 +277,35 @@ async def test_worker_progress_rate_limited_and_only_when_idle(tmp_path):
     await s.close()
 
 
+async def test_on_the_phone_omi_makes_no_sound_on_the_pc(tmp_path):
+    """A turn whose reply plays on a phone has its sounds there too, and news that comes
+    in while the user is on the phone waits until the PC is free again."""
+    brain = FakeBrain(lambda _: [(0.0, ToolStart("1", "terminal_read", {})),
+                                 (0.0, ToolEnd("1", "terminal_read", True, "ok")),
+                                 (0.0, TextDelta("Looks clean.")), (0.0, TurnDone())])
+    tts = FakeTTS()
+    played: list[str] = []
+    s, ev = make(tmp_path, brain, tts=tts, play_sfx=played.append)
+    await s.start()
+    try:
+        phone = CaptureOut(speed=50)
+        res = await s.run_turn(pcm=np.ones(1600, dtype=np.float32), out=phone)
+        assert res.reply == "Looks clean." and phone.writes
+        assert not s.out.writes and played == []
+        on_phone = True
+        s.elsewhere = lambda: on_phone
+        await s.task_finished("The build passed.")
+        await asyncio.sleep(0.05)
+        assert not s.out.writes and played == []
+        assert s.history[-1] == {"role": "assistant", "content": "The build passed."}
+        on_phone = False
+        await s.task_finished("The tests passed.")
+        await wait_for(lambda: s.out.writes)
+        assert played == ["done"] and tts.calls[-1][1] == "The build passed. The tests passed."
+    finally:
+        await s.close()
+
+
 async def test_worker_progress_not_spoken_during_turn(tmp_path):
     worker = FakeWorker()
     tts = FakeTTS()

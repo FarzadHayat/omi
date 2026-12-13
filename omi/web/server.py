@@ -13,9 +13,10 @@ wire format is in omi.protocol.
 Each phone gets its own WebSocket. With web.passkey on it starts locked and has to
 unlock with a passkey (the phone's fingerprint, omi.web.passkey) or a resume token from
 an earlier unlock before it gets anything else. Once unlocked, its turns play their reply
-on the phone (PhoneOut), never on the PC speakers, and it sees every session event like
-a subscriber. It can talk hands-free (voice mode, omi.web.voice) and, after a drop,
-catch up on what it missed from the daemon's numbered event ring (sync).
+on the phone (PhoneOut), with neither it nor their sounds on the PC speakers, and it
+sees every session event like a subscriber. It can talk hands-free (voice mode,
+omi.web.voice) and, after a drop, catch up on what it missed from the daemon's
+numbered event ring (sync).
 
 Its Call button places a live ElevenLabs call straight from the phone when live calls
 are set up (omi.web.phone_call: the phone holds the socket and the audio, the PC the
@@ -288,9 +289,12 @@ class PhoneOut:
     """AudioOut that streams one turn's reply to the phone that asked. drain() waits
     until the phone says it finished playing (or the expected end plus a little)."""
 
-    def __init__(self, client: WebClient, seq: int) -> None:
+    def __init__(self, client: WebClient, seq: int, hands_free: bool = False) -> None:
         self.client = client
         self.seq = seq
+        # Started in voice mode: the phone is in use until it ends, even if voice mode
+        # goes off meanwhile (Daemon.phone_in_use).
+        self.hands_free = hands_free
         self.rate = 16000
         self._t0: float | None = None
         self._samples = 0
@@ -768,18 +772,27 @@ class WebClient:
         holder = seat.holder
         if holder is not None and holder is not self and holder.closed:
             await holder._voice_off("disconnected")  # a dropped phone whose leaving is still under way
-        if seat.holder is not None and seat.holder is not self:
+        if not self._take_seat():
             self.send({"event": "voice", "phase": "off", "reason": "busy"})
             self._pc_call_over("busy")
             return
-        seat.holder = self
-        self._cancel_limit()
         if self._owns_utterance():  # a push-to-talk still held
             self._utt = None
             await self.session.cancel_utterance()
+
+    def _take_seat(self) -> bool:
+        """Hold voice mode and start loading its detector, in one step: from here on the
+        PC knows the phone is in use, and _voice_off lets go of it. False when another
+        phone holds it."""
+        seat = self.seat
+        if seat.holder is not None and seat.holder is not self:
+            return False
+        seat.holder = self
+        self._cancel_limit()
         # Loading the detector can take a while (the model downloads on first use); the
         # phone's other messages, voice_stop included, are handled meanwhile.
         self._voice_loading = asyncio.create_task(self._voice_load())
+        return True
 
     async def _voice_load(self) -> None:
         seat = self.seat
@@ -949,7 +962,10 @@ class WebClient:
             # Call goes on as voice mode on the PC.
             log.warning("phone call: no call URL from ElevenLabs (%s); using voice mode on the PC", error)
             self._voice_mode(call.call_id)
-            self._fallback = asyncio.create_task(self._cmd_voice_start({}))
+            # At once, before the call's end lets the PC's listener start: the phone
+            # never stops being in use.
+            if not self._take_seat():  # a phone that left may still be letting go of it
+                self._fallback = asyncio.create_task(self._cmd_voice_start({}))
             return
         ev = call.event(phase="end")
         if error:
@@ -998,7 +1014,7 @@ class WebClient:
         """One turn whose reply plays on this phone."""
         s = self.session
         self._seq += 1
-        out = PhoneOut(self, self._seq)
+        out = PhoneOut(self, self._seq, hands_free=self.seat.holder is self)
         try:
             if text is None:
                 res = await s.end_utterance(out=out)
@@ -1010,6 +1026,8 @@ class WebClient:
                 res = await s.run_turn(text, out=out)
         finally:
             self.played.pop(out.seq, None)
+            if out.hands_free:
+                self.daemon.phone_use_changed()
         final: dict[str, Any] = {"event": "done", "ok": res.error is None, "reply": res.reply,
                                  "timing": res.timing, "cancelled": res.cancelled}
         if res.error is not None:
@@ -1073,7 +1091,7 @@ class WebServer:
         self.port = cfg.port
         self.headers = {**HEADERS, "Content-Security-Policy": content_policy(cfg.call_hosts)}
         self.clients: set[WebClient] = set()
-        self.voice = VoiceSeat()  # one phone at a time talks hands-free
+        self.voice = VoiceSeat(on_change=daemon.phone_use_changed)  # one phone at a time talks hands-free
         # The page's own origins: web.origins plus what `tailscale serve` publishes. One set,
         # updated in place: every connection checks passkeys against the current one.
         self._configured = {o.strip().rstrip("/") for o in cfg.origins if o.strip()}

@@ -26,7 +26,7 @@ import os
 import signal
 import socket
 import struct
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from time import monotonic, time
 from pathlib import Path
 from typing import Any, Protocol
@@ -182,7 +182,9 @@ class CallTransport(Protocol):
     def output(self, changed: Callable[[], Awaitable[None]]) -> _Heard: ...
 
     async def run(self, agent_id: str, key_env: str, out: _Heard, *, connected: Any, transcript: Any,
-                  tool: Any, context: str, voice_id: str, opening: str, heard_user: bool) -> None: ...
+                  tool: Any, context: str, voice_id: str, speed: float, opening: str, heard_user: bool) -> None:
+        """voice_id ("" for the agent's own) and speed (tts.speed) are what the user
+        picked in Omi, given only when the agent allows overriding them."""
 
     def done(self, error: str) -> None:
         """The call is over (error is empty when it ended normally)."""
@@ -206,7 +208,9 @@ class DesktopCall:
         return _Heard(NullOut() if self.quiet else self.daemon.session.out, changed)
 
     async def run(self, agent_id: str, key_env: str, out: _Heard, *, connected: Any, transcript: Any,
-                  tool: Any, context: str, voice_id: str, opening: str, heard_user: bool) -> None:
+                  tool: Any, context: str, voice_id: str, speed: float, opening: str, heard_user: bool) -> None:
+        # speed is not sent: the PC stretches the call's audio itself (playback_speed),
+        # live, and ElevenLabs applying it too would double it.
         from omi import elevenlabs
 
         assert self.daemon.call_mic is not None
@@ -416,7 +420,7 @@ class Daemon:
         # Hides the on-screen companion while Omi captures the screen.
         self.overlay = capture.OverlayVeil(self.broadcast, lambda: bool(self._subs))
         self._server: asyncio.Server | None = None
-        self._listening = False
+        self._ptt = False  # the push-to-talk key is held (_listening)
         self._pump: asyncio.Task[int] | None = None
         self._warm_task: asyncio.Task[None] | None = None
         self._cursor_task: asyncio.Task[None] | None = None
@@ -425,7 +429,9 @@ class Daemon:
         self._call_stop = asyncio.Event()
         self._call_setup_lock = asyncio.Lock()
         self._call_redial = asyncio.Event()  # the voice changed mid-call: reconnect in it
-        self._call_voice_ok = False  # the agent lets Omi pick the call's voice
+        # The agent set up to let Omi pick a call's voice and speed. An agent id, not a flag:
+        # a different agent may refuse a call that sends them.
+        self._overrides_agent = ""
         self._call_task: asyncio.Task[None] | None = None
         self._call_transport: CallTransport | None = None  # where the running call's audio is
         # Tools a call started that outlive it (a phone call ends without waiting for them).
@@ -437,8 +443,14 @@ class Daemon:
         self._call_error = ""
         self._drain_task: asyncio.Task[None] | None = None
         self._resume_call = False  # the previous daemon stopped in the middle of a call
+        self._listener_lock = asyncio.Lock()  # one decision at a time on the wake listener
+        self._phone_changed = asyncio.Event()  # phone_in_use may have changed
+        self._at_pc = 0  # desktop turns (push-to-talk, typed, wav) under way
+        self._phone_shown = False  # phone_in_use as the desktop was last told
+        self._phone_task: asyncio.Task[None] | None = None
         self._started_at = monotonic()
         session.emit = self.broadcast
+        session.elsewhere = lambda: self.phone_in_use
 
     # --- lifecycle ---------------------------------------------------------------
 
@@ -472,6 +484,7 @@ class Daemon:
                 log.warning("could not open the mic early: %s", exc)
         capture.attach(self.overlay)
         await self.session.start()
+        self._phone_task = asyncio.create_task(self._follow_phone_use(), name="omi-phone-use")
         self._warm_task = asyncio.create_task(self._warm())
         if self.track_cursor:
             self._cursor_task = asyncio.create_task(self._cursor_loop())
@@ -511,8 +524,8 @@ class Daemon:
             try:
                 if self._resume_call and hasattr(self.wake, "resume_call"):
                     self.wake.resume_call()
-                await self.wake.start()
-                await self.broadcast({"event": "wake", "enabled": self.cfg.wake.enabled})
+                await self._sync_listener()  # a phone may already be talking to Omi
+                await self.broadcast({"event": "wake", "enabled": self.cfg.wake.enabled and self.wake.active})
             except Exception as exc:
                 log.error("wake word failed to start: %s", exc)
                 self.errors["wake"] = str(exc) or type(exc).__name__
@@ -521,17 +534,22 @@ class Daemon:
             self._jobs.append(asyncio.create_task(self._prepare_call_agent()))
 
     async def _prepare_call_agent(self) -> None:
-        """Keep the ElevenLabs agent set up for Omi (tools, silence, voice), so calls
-        speak in the voice picked in Omi. A failure only leaves the agent's own voice."""
+        """Keep the ElevenLabs agent set up for Omi (tools, silence, voice and speed), so
+        calls speak in the voice picked in Omi. A failure only leaves the agent's own."""
         from omi.elevenlabs import CallError
-        from omi.elevenlabs_setup import prepare_live_agent
 
         try:
-            async with self._call_setup_lock:
-                await prepare_live_agent(self.cfg.elevenlabs.agent_id.strip(), self.cfg.elevenlabs.api_key_env)
-                self._call_voice_ok = True
+            await self._prepare_agent(self.cfg.elevenlabs.agent_id.strip())
         except CallError as exc:
             log.warning("ElevenLabs agent setup: %s", exc)
+
+    async def _prepare_agent(self, agent_id: str) -> None:
+        """Set up agent_id for Omi; CallError when ElevenLabs refuses."""
+        from omi.elevenlabs_setup import prepare_live_agent
+
+        async with self._call_setup_lock:
+            await prepare_live_agent(agent_id, self.cfg.elevenlabs.api_key_env)
+            self._overrides_agent = agent_id
 
     async def _when_idle(self, job: Job, attempts: int = 5) -> None:
         """Run job while the session is idle; if the user starts talking, cancel it and
@@ -642,6 +660,8 @@ class Daemon:
             self._warm_task.cancel()
         if self._cursor_task is not None:
             self._cursor_task.cancel()
+        if self._phone_task is not None:
+            self._phone_task.cancel()
         for job in self._jobs:
             job.cancel()
         if self._threads_watch is not None:
@@ -792,12 +812,9 @@ class Daemon:
                 await self._check_voice_call()
             elif cmd == "call_setup":
                 from omi.elevenlabs import CallError
-                from omi.elevenlabs_setup import prepare_live_agent
 
                 try:
-                    async with self._call_setup_lock:
-                        await prepare_live_agent(self._voice_call_agent(), self.cfg.elevenlabs.api_key_env)
-                        self._call_voice_ok = True
+                    await self._prepare_agent(self._voice_call_agent())
                 except CallError as exc:
                     raise RequestError(str(exc)) from None
                 return {"ok": True, "text": "Connected your ElevenLabs agent to Omi tools."}
@@ -855,20 +872,21 @@ class Daemon:
         if cmd == "ptt_stop":
             if self.audio_in is None or not self._listening:
                 raise RequestError("not listening")
-            self._listening = False
-            pcm = await self.audio_in.stop()
-            fed = await self._pump if self._pump is not None else 0
-            self._pump = None
-            if len(pcm) > fed:
-                s.feed_audio(pcm[fed:])
-            mic_error = getattr(self.audio_in, "error", None)
-            if mic_error:
-                self.errors["microphone"] = mic_error
-            elif len(pcm):
-                self.errors.pop("microphone", None)
-                if not req.get("quiet") and is_user_client(conn.writer) and await self.start_live_utterance(pcm):
-                    return {"ok": True, "done": True, "voice_call": self._voice_call_status()}
-            final = await self._turn(conn, req, utterance=True)
+            with self._desktop_turn():  # no gap between the key's release and its turn
+                self._listening = False
+                pcm = await self.audio_in.stop()
+                fed = await self._pump if self._pump is not None else 0
+                self._pump = None
+                if len(pcm) > fed:
+                    s.feed_audio(pcm[fed:])
+                mic_error = getattr(self.audio_in, "error", None)
+                if mic_error:
+                    self.errors["microphone"] = mic_error
+                elif len(pcm):
+                    self.errors.pop("microphone", None)
+                    if not req.get("quiet") and is_user_client(conn.writer) and await self.start_live_utterance(pcm):
+                        return {"ok": True, "done": True, "voice_call": self._voice_call_status()}
+                final = await self._turn(conn, req, utterance=True)
             if not len(pcm) and mic_error:
                 final["error"] = f"no audio came in: {mic_error}"
             return final
@@ -899,12 +917,12 @@ class Daemon:
             question, detail = req.get("question"), req.get("detail") or ""
             if not isinstance(question, str) or not question.strip() or not isinstance(detail, str):
                 raise RequestError("ask_confirm needs a question")
-            return {"ok": True, "answer": await s.confirm(question, detail, speak=not self.in_voice_call)}
+            return {"ok": True, "answer": await self._ask_user(question, detail)}
         if cmd == "tool":
             name, args = req.get("name"), req.get("args") or {}
             if not isinstance(name, str) or not isinstance(args, dict):
                 raise RequestError("tool needs a name and an args object")
-            res = await s.registry.call(name, args)
+            res = await s.registry.call(name, args, confirm=self._ask_user)
             return {"ok": True, "result": {"ok": res.ok, "text": res.text}}
         if cmd == "mascot":
             action = str(req.get("action") or "point")
@@ -956,6 +974,13 @@ class Daemon:
         # subscribe
         self._subs.add(conn)
         return {"ok": True, "subscribed": True}
+
+    async def _ask_user(self, question: str, detail: str = "") -> bool:
+        """A question from the omi MCP server (a tool the talker or the worker runs).
+        A turn's is asked aloud where its reply plays; one from outside any turn is
+        asked on the PC, but only shown during a call or while the phone is in use."""
+        shown_only = self.in_voice_call or (self.phone_in_use and self.session.turn_out() is None)
+        return await self.session.confirm(question, detail, speak=not shown_only)
 
     @property
     def in_voice_call(self) -> bool:
@@ -1041,6 +1066,7 @@ class Daemon:
         self._call_task = asyncio.create_task(
             self._run_voice_call(agent_id, key_env, transport, initial_audio), name="omi-elevenlabs-call",
         )
+        self.phone_use_changed()
         await self._emit_voice_call()
 
     async def _run_voice_call(self, agent_id: str, key_env: str, transport: CallTransport,
@@ -1162,10 +1188,11 @@ class Daemon:
             + json.dumps(capabilities, ensure_ascii=False)
         )
 
+        overrides = self._overrides_agent == agent_id
         listening = False
         try:
             if self.wake is not None:
-                await self.wake.stop()
+                await self._sync_listener()  # rests: a call is running
             # Discard a hands-free follow-up that has not heard speech yet.
             await self.session.cancel_utterance()
             await self.session.stop()
@@ -1181,7 +1208,8 @@ class Daemon:
                 call = asyncio.create_task(transport.run(
                     agent_id, key_env, out, connected=connected, transcript=caption,
                     tool=run_tool, context=call_context,
-                    voice_id=self.cfg.tts.elevenlabs_voice_id if self._call_voice_ok else "", opening=opening,
+                    voice_id=self.cfg.tts.elevenlabs_voice_id if overrides else "",
+                    speed=self.cfg.tts.speed if overrides else 1.0, opening=opening,
                     heard_user=bool(opening),
                 ))
                 stop = asyncio.create_task(self._call_stop.wait())
@@ -1228,14 +1256,10 @@ class Daemon:
             self._call_task = None
             self._call_transport = None
             self._call_phase = "idle"
+            self.phone_use_changed()
             await self._emit_voice_call()
             transport.done(self._call_error)
-            if self.wake is not None and not self._stopping.is_set():
-                try:
-                    await self._sync_listener()
-                    await self.broadcast({"event": "wake", "enabled": self.cfg.wake.enabled and self.wake.active})
-                except Exception as exc:
-                    self.errors["wake"] = str(exc) or type(exc).__name__
+            await self._resync_listener()
         if initial_audio is not None and not opened and self._call_error and not self._call_stop.is_set() and self.quiet():
             # Only retry via the regular talker if the live agent never saw the request.
             await s.begin_utterance()
@@ -1333,6 +1357,7 @@ class Daemon:
             "stt_engines": available_stt_engines(self.cfg.stt),
             "tts_engines": available_tts_engines(self.cfg.tts),
             "voice_call": self._voice_call_status(),
+            "phone": self.phone_in_use,
             "overlay_hidden": self.overlay.hidden,
             "voices": self._voice_list(),
             "wake": {
@@ -1398,12 +1423,88 @@ class Daemon:
                     and getattr(self.wake, "looking_active", False))
 
     async def _sync_listener(self) -> None:
-        """The listener runs for the wake word, look to talk, or both."""
+        """Start or stop the wake listener to match what it is for now. Every start and
+        stop of it goes through here, so the rules are in one place: it runs for the
+        wake word, look to talk, or both, but rests during a call, while the phone is in
+        use and while the look to talk setup has the mic and camera."""
         assert self.wake is not None
-        if not self.in_voice_call and (self.cfg.wake.enabled or self.cfg.wake.look_to_talk):
-            await self.wake.start()
-        else:
-            await self.wake.stop()
+        async with self._listener_lock:
+            if ((self.cfg.wake.enabled or self.cfg.wake.look_to_talk) and not self.in_voice_call
+                    and not self.phone_in_use and not self.look_setup.holds_mic):
+                await self.wake.start()
+            else:
+                await self.wake.stop()
+
+    async def _resync_listener(self) -> None:
+        """_sync_listener after what it depends on changed, and tell the desktop. A
+        failure shows in status."""
+        if self.wake is None or self._stopping.is_set():
+            return
+        try:
+            await self._sync_listener()
+            await self.broadcast({"event": "wake", "enabled": self.cfg.wake.enabled and self.wake.active})
+        except Exception as exc:
+            self.errors["wake"] = str(exc) or type(exc).__name__
+
+    # --- the phone in use ----------------------------------------------------------
+
+    @property
+    def phone_in_use(self) -> bool:
+        """The user is talking to Omi on a phone: a phone holds the live call (also
+        while a dropped phone may still come back to it) or voice mode on the PC, or a
+        turn it started in voice mode still runs. Not while the user talks to Omi at the
+        PC (push-to-talk, typed): that turn is the PC's, companion and all. The one place
+        that knows. Meanwhile the desktop starts nothing by itself: the wake listener
+        rests (_sync_listener), the companion stays hidden (status "phone" and the
+        "phone" event) and Omi makes no sound or speech on the PC on its own
+        (Session.elsewhere). What the user does at the PC works as before."""
+        transport = self._call_transport
+        if transport is not None:  # a call's audio is where its transport is
+            return transport.kind == "phone"
+        if self._listening or self._at_pc:
+            return False
+        seat = getattr(self.web, "voice", None)
+        if getattr(seat, "holder", None) is not None:
+            return True
+        return bool(getattr(self.session.turn_out(), "hands_free", False))
+
+    @property
+    def _listening(self) -> bool:
+        return self._ptt
+
+    @_listening.setter
+    def _listening(self, held: bool) -> None:
+        if held != self._ptt:
+            self._ptt = held
+            self.phone_use_changed()  # the user talks at the PC, or stopped
+
+    @contextlib.contextmanager
+    def _desktop_turn(self) -> Iterator[None]:
+        """A turn the user started at the PC, from the key press to its end."""
+        self._at_pc += 1
+        self.phone_use_changed()
+        try:
+            yield
+        finally:
+            self._at_pc -= 1
+            self.phone_use_changed()
+
+    def phone_use_changed(self) -> None:
+        """Either side of phone_in_use may have changed (the call's transport, or the
+        voice mode seat). Sync code calls this; _follow_phone_use catches up."""
+        self._phone_changed.set()
+
+    async def _follow_phone_use(self) -> None:
+        while True:
+            await self._phone_changed.wait()
+            self._phone_changed.clear()
+            now = self.phone_in_use
+            if now == self._phone_shown:
+                continue
+            self._phone_shown = now
+            log.info("the phone is %s", "in use: the desktop stays quiet" if now else "no longer in use")
+            await self.broadcast({"event": "phone", "in_use": now})
+            await self._resync_listener()
 
     def _call_mode(self) -> str:
         from omi.audio.wake import effective_call_mode
@@ -1513,9 +1614,12 @@ class Daemon:
             if not isinstance(value, str):
                 raise RequestError("elevenlabs.agent_id expects an ElevenLabs agent ID.")
             agent_id = value.strip()
+            changed = agent_id != self.cfg.elevenlabs.agent_id.strip()
             self._persist("elevenlabs", "agent_id", agent_id, save)
             self.cfg.elevenlabs.agent_id = agent_id
             self._call_error = ""
+            if changed and agent_id and self.ready.is_set():  # else _warm sets it up
+                self._jobs.append(asyncio.create_task(self._prepare_call_agent()))
             await self._emit_voice_call()
             return {"ok": True, "key": key, "value": agent_id}
         if key == "tts.speed":
@@ -1769,35 +1873,38 @@ class Daemon:
         return {"ok": True, "key": key, "value": self.cfg.brain.talker if key == "brain.talker" else value}
 
     async def _turn(self, conn: Conn, req: dict[str, Any], utterance: bool = False, **kw: Any) -> dict[str, Any]:
-        await self.ready.wait()
-        if self.in_voice_call:
-            raise RequestError(CALL_BUSY)
-        out_path = req.get("out")
-        out = None
-        if out_path:
-            if self.wav_out is None:
-                raise RequestError("wav output is not available")
-            out = self.wav_out(str(out_path))
+        """A turn asked for at the PC (typed, a wav, push-to-talk): the PC's, not the
+        phone's, until it ends."""
+        with self._desktop_turn():
+            await self.ready.wait()
+            if self.in_voice_call:
+                raise RequestError(CALL_BUSY)
+            out_path = req.get("out")
+            out = None
+            if out_path:
+                if self.wav_out is None:
+                    raise RequestError("wav output is not available")
+                out = self.wav_out(str(out_path))
 
-        async def sink(event: dict[str, Any]) -> None:
-            if conn not in self._subs:  # subscribers already got it
-                conn.send(event)
+            async def sink(event: dict[str, Any]) -> None:
+                if conn not in self._subs:  # subscribers already got it
+                    conn.send(event)
 
-        quiet = bool(req.get("quiet")) and out is None
-        if utterance:
-            res = await self.session.end_utterance(out=out, quiet=quiet, sink=sink)
-        else:
-            res = await self.session.run_turn(out=out, quiet=quiet, sink=sink, **kw)
-        final: dict[str, Any] = {
-            "ok": res.error is None,
-            "done": True,
-            "reply": res.reply,
-            "timing": res.timing,
-            "cancelled": res.cancelled,
-        }
-        if res.error is not None:
-            final["error"] = res.error
-        return final
+            quiet = bool(req.get("quiet")) and out is None
+            if utterance:
+                res = await self.session.end_utterance(out=out, quiet=quiet, sink=sink)
+            else:
+                res = await self.session.run_turn(out=out, quiet=quiet, sink=sink, **kw)
+            final: dict[str, Any] = {
+                "ok": res.error is None,
+                "done": True,
+                "reply": res.reply,
+                "timing": res.timing,
+                "cancelled": res.cancelled,
+            }
+            if res.error is not None:
+                final["error"] = res.error
+            return final
 
 
 def read_wav(path: str) -> np.ndarray:

@@ -24,6 +24,10 @@ Item {
   readonly property string lastUserText: service ? service.lastUserText : ""
   readonly property string lastProgress: service ? service.lastProgress : ""
   readonly property bool tuning: service ? service.tuning : false
+  // The user talks to Omi on a phone: its turns and calls show there, not here. Pointing
+  // at the screen (asked for), look to talk tuning (started here) and a turn started at
+  // the PC (the daemon says phone false for it) still show.
+  readonly property bool phoneInUse: service ? service.phoneInUse : false
 
   // Look to talk tuning: the bubble moves to the middle of the screen, large, and stays
   // up for the whole setup (plus long enough to read the last line after it ends).
@@ -46,8 +50,8 @@ Item {
     onTriggered: root.tuneLingering = false
   }
 
-  readonly property bool activeNow: phase === "listening" || phase === "thinking"
-    || phase === "speaking" || phase === "acting" || phase === "confirming" || mascot !== null
+  readonly property bool activeNow: (!phoneInUse && (phase === "listening" || phase === "thinking"
+    || phase === "speaking" || phase === "acting" || phase === "confirming")) || mascot !== null
 
   property bool lingering: false
   readonly property bool shown: activeNow || lingering || tuneShown
@@ -59,9 +63,17 @@ Item {
     if (activeNow) {
       lingerTimer.stop()
       lingering = false
-    } else if (phase === "idle" && (liveSpeech !== "" || lastProgress !== "")) {
+    } else if (!phoneInUse && phase === "idle" && (liveSpeech !== "" || lastProgress !== "")) {
       lingering = true
       lingerTimer.restart()
+    }
+  }
+  // A PC turn's reply stays up to be read after the phone is back in use, until the
+  // phone's next turn starts: that one is not shown here.
+  onPhaseChanged: {
+    if (phoneInUse && phase !== "idle") {
+      lingerTimer.stop()
+      lingering = false
     }
   }
 

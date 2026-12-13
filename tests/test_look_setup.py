@@ -56,8 +56,8 @@ class _Wake:
         self.starts += 1
 
     async def stop(self) -> None:
+        self.stops += self.active  # stopping one already at rest changes nothing
         self.active = False
-        self.stops += 1
 
 
 @pytest.fixture

@@ -170,7 +170,8 @@ async def test_live_call_changes_tempo_without_changing_pitch(monkeypatch):
 
     async def agent(ws):
         nonlocal speed
-        await ws.recv()
+        # The PC stretches the call's audio itself; sending the speed too would double it.
+        assert json.loads(await ws.recv()) == {"type": "conversation_initiation_client_data"}
         await ws.send(json.dumps({
             "type": "conversation_initiation_metadata",
             "conversation_initiation_metadata_event": {
@@ -206,6 +207,100 @@ async def test_live_call_changes_tempo_without_changing_pitch(monkeypatch):
     assert len(shorter) == pytest.approx(rate / 1.3, rel=0.025)
     peak_hz = np.fft.rfftfreq(shorter.size, 1 / rate)[np.argmax(np.abs(np.fft.rfft(shorter)))]
     assert peak_hz == pytest.approx(200, abs=2)
+
+
+def test_start_message_sends_the_speed_elevenlabs_takes():
+    start = elevenlabs.start_message
+    assert start() == {"type": "conversation_initiation_client_data"}
+    assert start(speed=1.0) == start()  # the agent's own speed: nothing to override
+    assert start("brian", 1.0)["conversation_config_override"] == {"tts": {"voice_id": "brian"}}
+    assert start("brian", 1.1)["conversation_config_override"] == {"tts": {"voice_id": "brian", "speed": 1.1}}
+    assert start(speed=1.25)["conversation_config_override"] == {"tts": {"speed": 1.2}}  # clamped
+    assert start(speed=0.5)["conversation_config_override"] == {"tts": {"speed": 0.7}}
+    assert start(speed=2.0)["conversation_config_override"] == {"tts": {"speed": 1.2}}
+
+
+def _agent(voice=True, speed=True):
+    """prepare_live_agent's GET reply for an agent that has all else Omi needs."""
+    from omi.elevenlabs_setup import CLIENT_EVENTS, END_CALL, SILENCE_END_S, TURN_TIMEOUT_S
+
+    return {
+        "platform_settings": {"auth": {"enable_auth": True}, "overrides": {"conversation_config_override": {
+            "tts": {"voice_id": voice or None, "speed": speed or None}}}},
+        "conversation_config": {
+            "agent": {"prompt": {"tool_ids": ["tool_1"], "built_in_tools": {"end_call": END_CALL}}},
+            "conversation": {"client_events": list(CLIENT_EVENTS)},
+            "turn": {"turn_timeout": TURN_TIMEOUT_S, "silence_end_call_timeout": SILENCE_END_S},
+        },
+    }
+
+
+@pytest.mark.parametrize("voice, speed, patched", [
+    (True, True, False), (True, False, True), (False, True, True), (False, False, True),
+])
+async def test_prepare_live_agent_lets_calls_set_voice_and_speed(monkeypatch, voice, speed, patched):
+    """Through the CLI (no API key), with the CLI itself faked: no ElevenLabs."""
+    from omi import elevenlabs_setup
+
+    monkeypatch.delenv("TEST_KEY", raising=False)
+    sent: list[tuple[tuple, dict | None]] = []
+
+    async def cli(key_env, *args, payload=None):
+        sent.append((args, payload))
+        if args[1] == "get":
+            return _agent(voice, speed)
+        if args[1] == "tools":
+            return {"has_more": False, "tools": [{"id": "tool_1", "tool_config": {
+                "type": "client", "name": elevenlabs.CLIENT_TOOL, "description": elevenlabs_setup.TOOL_DESCRIPTION}}]}
+        return {"agent_id": "agent_fixture"}
+
+    monkeypatch.setattr(elevenlabs_setup, "cli_json", cli)
+    await elevenlabs_setup.prepare_live_agent("agent_fixture", "TEST_KEY")
+    query = sent[0][0][sent[0][0].index("--query") + 1]
+    assert "voice_id: platform_settings.overrides.conversation_config_override.tts.voice_id" in query
+    assert "speed: platform_settings.overrides.conversation_config_override.tts.speed" in query
+    updates = [payload for args, payload in sent if args[1] == "update"]
+    if not patched:
+        assert updates == []
+        return
+    [payload] = updates
+    # Both flags every time, so turning one on never leaves the other off.
+    assert payload["platform_settings"]["overrides"] == {
+        "conversation_config_override": {"tts": {"voice_id": True, "speed": True}}}
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_prepare_live_agent_with_a_key_reads_the_full_agent(monkeypatch, ready):
+    """With an API key the GET returns the whole agent (no --query projection): an agent
+    already set up is left alone, one missing the speed flag is updated. No ElevenLabs."""
+    from omi import elevenlabs_setup
+
+    monkeypatch.setenv("TEST_KEY", "fake-key")
+    agent = _agent(speed=ready)
+    agent["name"] = "Omi"  # and the rest of a real agent, which Omi ignores
+    agent["conversation_config"]["tts"] = {"voice_id": "agent-voice"}
+    patches: list[dict] = []
+
+    def api(request):
+        assert request.headers["xi-api-key"] == "fake-key"
+        if request.url.path == "/v1/convai/tools":
+            return httpx.Response(200, json={"has_more": False, "tools": [{"id": "tool_1", "tool_config": {
+                "type": "client", "name": elevenlabs.CLIENT_TOOL, "description": elevenlabs_setup.TOOL_DESCRIPTION}}]})
+        assert request.url.path == "/v1/convai/agents/agent_fixture"
+        if request.method == "PATCH":
+            patches.append(json.loads(request.content))
+            return httpx.Response(200, json={"agent_id": "agent_fixture"})
+        return httpx.Response(200, json=agent)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(api))
+    monkeypatch.setattr(elevenlabs_setup.httpx, "AsyncClient", lambda **_: client)
+    await elevenlabs_setup.prepare_live_agent("agent_fixture", "TEST_KEY")
+    if ready:
+        assert patches == []
+    else:
+        [payload] = patches
+        assert payload["platform_settings"]["overrides"]["conversation_config_override"]["tts"] == {
+            "voice_id": True, "speed": True}
 
 
 @pytest.mark.parametrize("url, valid", [

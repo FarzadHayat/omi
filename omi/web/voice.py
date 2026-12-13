@@ -18,7 +18,8 @@ Speech that may not open an utterance is ignored until the user pauses, so the p
 never takes over what it did not start and never cuts in mid-sentence.
 
 The PC's wake listener reads its own microphone through PipeWire and waits for a wake
-word, so it is not reused here; this is only the part after the wake word.
+word, so it is not reused here; this is only the part after the wake word. It rests
+while a phone holds voice mode (Daemon.phone_in_use).
 """
 
 from __future__ import annotations
@@ -64,11 +65,26 @@ def silero(silence_ms: int) -> Endpoint:
 
 
 class VoiceSeat:
-    """Which phone holds voice mode, and how its speech detector is made (tests swap it)."""
+    """Which phone holds voice mode (from voice_start, while the detector loads too),
+    and how its speech detector is made (tests swap it). on_change runs when it goes
+    from nobody to a phone or back: the daemon then knows the phone is in use."""
 
-    def __init__(self, detector_factory: Callable[[int], Endpoint] = silero) -> None:
+    def __init__(self, detector_factory: Callable[[int], Endpoint] = silero,
+                 on_change: Callable[[], None] = lambda: None) -> None:
         self.detector_factory = detector_factory
-        self.holder: WebClient | None = None
+        self.on_change = on_change
+        self._holder: WebClient | None = None
+
+    @property
+    def holder(self) -> WebClient | None:
+        return self._holder
+
+    @holder.setter
+    def holder(self, client: WebClient | None) -> None:
+        changed = (client is None) != (self._holder is None)
+        self._holder = client
+        if changed:
+            self.on_change()
 
 
 @dataclass

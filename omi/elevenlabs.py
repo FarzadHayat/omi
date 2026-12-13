@@ -52,6 +52,8 @@ socket_log.setLevel(logging.CRITICAL + 1)
 # What Omi may send into a call whose socket another device holds (a phone): answers to
 # tool calls, the user's typed words and news, context, and "the user is still here".
 RELAY_SENDS = frozenset({"client_tool_result", "user_message", "contextual_update", "user_activity"})
+# The speaking speeds an agent's conversation_config_override.tts.speed may set.
+LIVE_SPEED = (0.7, 1.2)
 OUTPUT_FORMATS = ("pcm_8000", "pcm_16000", "pcm_22050", "pcm_24000", "pcm_32000", "pcm_44100", "pcm_48000")
 
 
@@ -97,11 +99,20 @@ def can_sign(key_env: str) -> bool:
     return bool(os.environ.get(key_env, "").strip()) or cli_path() is not None
 
 
-def start_message(voice_id: str = "") -> dict[str, Any]:
-    """The first message of a call (conversation_initiation_client_data)."""
+def start_message(voice_id: str = "", speed: float = 1.0) -> dict[str, Any]:
+    """The first message of a call (conversation_initiation_client_data). speed is the
+    agent's speaking speed, for a call whose audio Omi does not play itself (a phone's;
+    the PC stretches its own, see run_call). ElevenLabs takes LIVE_SPEED only, so it is
+    clamped, and left out at 1.0."""
     start: dict[str, Any] = {"type": "conversation_initiation_client_data"}
+    tts: dict[str, Any] = {}
     if voice_id:
-        start["conversation_config_override"] = {"tts": {"voice_id": voice_id}}
+        tts["voice_id"] = voice_id
+    speed = round(min(max(float(speed), LIVE_SPEED[0]), LIVE_SPEED[1]), 2)
+    if speed != 1.0:
+        tts["speed"] = speed
+    if tts:
+        start["conversation_config_override"] = {"tts": tts}
     return start
 
 
@@ -192,7 +203,9 @@ async def run_call(
     """voice_id speaks the call in that voice instead of the agent's own; the agent
     must allow it (prepare_live_agent does). opening is sent as the user's first
     message without showing it, so the agent speaks first. heard_user lets tools run
-    before the user speaks, for a call that continues one where they already did."""
+    before the user speaks, for a call that continues one where they already did.
+    The speed is playback_speed, stretched here so a change is heard at once; it is
+    never also sent in start_message, which would apply it twice."""
     url = await _signed_url(agent_id, key_env)
     try:
         async with connect(url, proxy=None, open_timeout=CONNECT_TIMEOUT, close_timeout=1, logger=socket_log) as ws:

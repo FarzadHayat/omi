@@ -17,7 +17,8 @@ from omi.web import phone_call
 from omi.web import server as web
 from omi.web.phone_call import PhoneCall, RelayClosed
 from omi.web.websocket import connect
-from tests.fakes import FakeEndpoint
+from omi.voice_id import Voiceprints
+from tests.fakes import FakeEndpoint, FakeWake
 from tests.test_web import Phone, http_get, make
 
 SIGNATURE = "conversation_signature=SECRET-SIGNATURE-123"
@@ -32,7 +33,7 @@ def live(d, monkeypatch, url=SIGNED):
     d.cfg.elevenlabs.live_calls = True
     d.cfg.elevenlabs.agent_id = "agent_fixture"
     d.cfg.tts.elevenlabs_voice_id = "voice_fixture"
-    d._call_voice_ok = True
+    d._overrides_agent = "agent_fixture"
     monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
     signed = []
 
@@ -126,6 +127,49 @@ async def test_call_start_hands_the_phone_a_signed_url_and_the_call_setup(d, mon
     assert SIGNATURE not in caplog.text
     await phone.close()
     await other.close()
+
+
+async def test_the_call_speaks_at_the_users_speed_once_the_agent_allows_it(d, monkeypatch):
+    live(d, monkeypatch)
+    d.cfg.tts.speed = 1.25  # more than ElevenLabs takes
+    phone = await hello(d)
+    connect_ev = await connected_call(d, phone)
+    assert connect_ev["init"]["conversation_config_override"] == {"tts": {"voice_id": "voice_fixture", "speed": 1.2}}
+    await phone.send({"cmd": "call_end"})
+    await phone.wait(lambda e: e["event"] == "call" and e["phase"] == "end")
+    await until(lambda: not d.in_voice_call)
+    # Another agent, not set up yet (its setup fails here): it would refuse the call.
+    from omi.elevenlabs import CallError
+
+    async def refused(agent_id, key_env):
+        raise CallError("no access")
+
+    monkeypatch.setattr("omi.elevenlabs_setup.prepare_live_agent", refused)
+    await d._set("elevenlabs.agent_id", "agent_other", save=False)
+    await asyncio.gather(*d._jobs)
+    phone.events.clear()
+    connect_ev = await connected_call(d, phone)
+    assert connect_ev["init"] == {"type": "conversation_initiation_client_data"}
+    await phone.send({"cmd": "call_end"})
+    await phone.wait(lambda e: e["event"] == "call" and e["phase"] == "end")
+    await until(lambda: not d.in_voice_call)
+    # Once it is set up, its calls send them again.
+    prepared = []
+
+    async def setup(agent_id, key_env):
+        prepared.append(agent_id)
+
+    monkeypatch.setattr("omi.elevenlabs_setup.prepare_live_agent", setup)
+    await d._set("elevenlabs.agent_id", "agent_fixture", save=False)
+    await asyncio.gather(*d._jobs)
+    assert prepared == ["agent_fixture"]
+    phone.events.clear()
+    connect_ev = await connected_call(d, phone)
+    assert connect_ev["init"]["conversation_config_override"]["tts"]["speed"] == 1.2
+    await phone.send({"cmd": "call_end"})
+    await phone.wait(lambda e: e["event"] == "call" and e["phase"] == "end")
+    await until(lambda: not d.in_voice_call)
+    await phone.close()
 
 
 async def test_a_tool_call_runs_on_the_pc_and_its_result_goes_back_through_the_phone(d, monkeypatch):
@@ -363,8 +407,11 @@ async def test_a_signed_url_for_another_host_is_refused_and_the_call_uses_the_pc
     await phone.close()
 
 
-async def test_when_elevenlabs_cannot_sign_a_call_the_same_call_goes_on_the_pc(d, monkeypatch):
+async def test_when_elevenlabs_cannot_sign_a_call_the_same_call_goes_on_the_pc(d, monkeypatch, tmp_path):
     live(d, monkeypatch)
+    d.wake = FakeWake()
+    d.voiceprints = Voiceprints(tmp_path / "v.json")
+    await d._sync_listener()
 
     async def refused(agent_id, key):
         raise CallError("Could not get a call connection from ElevenLabs.")
@@ -375,8 +422,13 @@ async def test_when_elevenlabs_cannot_sign_a_call_the_same_call_goes_on_the_pc(d
     connect_ev = await phone.wait(lambda e: e["event"] == "call" and e["phase"] == "connect")
     assert connect_ev["mode"] == "pc" and connect_ev["id"] == 1
     await phone.wait(lambda e: e["event"] == "voice" and e["phase"] == "on")
+    # The phone is in use all along: the listener and the desktop never see a gap.
+    assert d.wake.log == ["start", "stop"] and d.phone_in_use
     await phone.send({"cmd": "call_end"})
     await phone.wait(lambda e: e["event"] == "call" and e["phase"] == "end")
+    await phone.wait(lambda e: e["event"] == "phone" and e["in_use"] is False)
+    assert [e["in_use"] for e in phone.kinds("phone")] == [True, False]
+    assert d.wake.log == ["start", "stop", "start"]
     await phone.close()
 
 
@@ -468,6 +520,35 @@ async def test_a_phone_back_from_a_drop_takes_its_call_back(dk, monkeypatch):
     await back.send({"cmd": "call_end"})
     await back.wait(lambda e: e["event"] == "call" and e["phase"] == "end")
     await until(lambda: not d.in_voice_call)
+    await back.close()
+
+
+async def test_the_desktop_stays_quiet_through_a_phone_call_and_its_drop(dk, monkeypatch, tmp_path):
+    d = dk
+    live(d, monkeypatch)
+    d.wake = FakeWake()
+    d.voiceprints = Voiceprints(tmp_path / "v.json")
+    played: list[str] = []
+    d.session.play_sfx = played.append
+    await d._sync_listener()
+    phone, token = await unlocked_phone(d)
+    await connected_call(d, phone)
+    assert not d.wake.active and d.phone_in_use and d.status()["phone"] is True
+    await phone.wait(lambda e: e["event"] == "phone" and e["in_use"] is True)
+    await phone.close()  # dropped: the call waits for it to come back
+    await asyncio.sleep(0.2)
+    assert d.in_voice_call and d.phone_in_use and not d.wake.active
+    await d.session.task_finished("The backup is done.")  # held for the phone: no sound here
+    await d._set("wake.enabled", "on")
+    assert not d.wake.active
+    back, _ = await resumed(d, token)
+    await back.send({"cmd": "call_state", "phase": "active"})
+    await back.send({"cmd": "call_end"})
+    await back.wait(lambda e: e["event"] == "call" and e["phase"] == "end")
+    await until(lambda: d.wake.active)
+    assert not d.phone_in_use and d.status()["phone"] is False and played == []
+    await back.wait(lambda e: e["event"] == "phone" and e["in_use"] is False)
+    assert d.wake.log == ["start", "stop", "start"]
     await back.close()
 
 

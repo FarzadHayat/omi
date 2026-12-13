@@ -40,10 +40,13 @@ async def prepare_live_agent(agent_id: str, key_env: str) -> None:
         try:
             agent = await request(
                 "GET", agent_path, ["get", "--agent-id", agent_id],
+                # The same shape the API returns with a key (it has no --query), only less of it.
                 query="{platform_settings: {auth: {enable_auth: platform_settings.auth.enable_auth}, "
-                      "voice_override: platform_settings.overrides.conversation_config_override.tts.voice_id}, "
+                      "overrides: {conversation_config_override: {tts: {"
+                      "voice_id: platform_settings.overrides.conversation_config_override.tts.voice_id, "
+                      "speed: platform_settings.overrides.conversation_config_override.tts.speed}}}}, "
                       "conversation_config: {agent: {prompt: {tool_ids: conversation_config.agent.prompt.tool_ids, "
-                      "end_call: conversation_config.agent.prompt.built_in_tools.end_call}}, "
+                      "built_in_tools: {end_call: conversation_config.agent.prompt.built_in_tools.end_call}}}, "
                       "conversation: {client_events: conversation_config.conversation.client_events}, "
                       "turn: {turn_timeout: conversation_config.turn.turn_timeout, "
                       "silence_end_call_timeout: conversation_config.turn.silence_end_call_timeout}}}",
@@ -57,9 +60,10 @@ async def prepare_live_agent(agent_id: str, key_env: str) -> None:
             updated_events = list(dict.fromkeys([*events, *CLIENT_EVENTS]))
             turn = conversation.get("turn") or {}
             silence = {"turn_timeout": TURN_TIMEOUT_S, "silence_end_call_timeout": SILENCE_END_S}
-            voice_override = bool(agent["platform_settings"].get("voice_override"))
-            can_hang_up = bool(conversation["agent"]["prompt"].get("end_call"))
-            if (tool not in attached or updated_events != events or not voice_override or not can_hang_up
+            tts = _dig(agent, "platform_settings", "overrides", "conversation_config_override", "tts")
+            overrides = bool(tts.get("voice_id")) and bool(tts.get("speed"))
+            can_hang_up = bool(_dig(conversation, "agent", "prompt", "built_in_tools").get("end_call"))
+            if (tool not in attached or updated_events != events or not overrides or not can_hang_up
                     or any(turn.get(k) != v for k, v in silence.items())):
                 payload = {"conversation_config": {
                     "agent": {"prompt": {"tool_ids": list(dict.fromkeys([*attached, tool])),
@@ -67,12 +71,20 @@ async def prepare_live_agent(agent_id: str, key_env: str) -> None:
                     "conversation": {"client_events": updated_events},
                     "turn": silence,
                 }, "platform_settings": {
-                    # Calls speak in the voice picked in Omi, not only the agent's own.
-                    "overrides": {"conversation_config_override": {"tts": {"voice_id": True}}},
+                    # Calls speak in the voice and speed picked in Omi, not only the agent's
+                    # own. Both flags, so neither is lost if the update replaces the tts block.
+                    "overrides": {"conversation_config_override": {"tts": {"voice_id": True, "speed": True}}},
                 }}
                 await request("PATCH", agent_path, ["update", "--agent-id", agent_id], body=payload, query="{agent_id: agent_id}")
         except (httpx.HTTPError, AttributeError, KeyError, OSError, TimeoutError, TypeError, ValueError):
             raise CallError("Could not configure Omi tools on the ElevenLabs agent.") from None
+
+
+def _dig(data: dict, *keys: str) -> dict:
+    """data[k1][k2]..., or {} where a level is missing or null."""
+    for key in keys:
+        data = data.get(key) or {}
+    return data
 
 
 async def _find_or_create_tool(request) -> str:

@@ -43,7 +43,7 @@ async def main(sock_path: str, log_path: str) -> None:
                 seen.add(cmd)
                 if cmd == "status":
                     send(writer, {
-                        "ok": True, "state": "idle", "ready": True, "confirm": None,
+                        "ok": True, "state": "idle", "ready": True, "confirm": None, "phone": False,
                         "talker": "claude",
                         "brain": {
                             "worker": "claude",

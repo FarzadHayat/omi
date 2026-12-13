@@ -57,7 +57,7 @@ class PhoneCall:
     WebClient feeds it (feed, state) and closes it when the phone goes."""
 
     kind = "phone"
-    redials = False  # a new voice applies from the next call
+    redials = False  # a new voice or speed applies from the next call
     speaks_here = False  # the agent's voice plays on the phone
 
     def __init__(self, client: WebClient | None, hosts: tuple[str, ...] | list[str] = (),
@@ -92,7 +92,7 @@ class PhoneCall:
         return _Heard(NullOut(), changed)  # nothing plays on the PC
 
     async def run(self, agent_id: str, key_env: str, out: _Heard, *, connected: Any, transcript: Any,
-                  tool: Any, context: str, voice_id: str, opening: str, heard_user: bool) -> None:
+                  tool: Any, context: str, voice_id: str, speed: float, opening: str, heard_user: bool) -> None:
         try:
             url = await elevenlabs._signed_url(agent_id, key_env, self.hosts)
         except CallError:
@@ -101,7 +101,7 @@ class PhoneCall:
         if self.ended.is_set():
             return
         client = self.client
-        connect = self.event(phase="connect", mode="phone", url=url, init=elevenlabs.start_message(voice_id),
+        connect = self.event(phase="connect", mode="phone", url=url, init=elevenlabs.start_message(voice_id, speed),
                              after=elevenlabs.after_start(context, opening))
         if client is None or not client.send(connect):
             raise CallError("The phone left before its call connected.")

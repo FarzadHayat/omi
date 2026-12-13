@@ -11,7 +11,8 @@ from omi.event_ring import FIRST_SYNC_MAX, RING_SIZE, EventRing
 from omi.events import State, TextDelta, TurnDone
 from omi.web import server as web
 from omi.web import voice as phone_voice
-from tests.fakes import FakeBrain, FakeEndpoint
+from omi.voice_id import Voiceprints
+from tests.fakes import FakeBrain, FakeEndpoint, FakeWake
 from tests.test_passkey import nth, paired, unlocked
 from tests.test_web import Phone, make, mic_frames
 
@@ -68,6 +69,87 @@ async def until(cond, timeout=3.0):
 
 
 # --- voice mode ----------------------------------------------------------------------
+
+
+async def test_the_desktop_stays_quiet_while_a_phone_holds_voice_mode(d, tmp_path):
+    d.wake = FakeWake()
+    d.voiceprints = Voiceprints(tmp_path / "v.json")
+    played: list[str] = []
+    d.session.play_sfx = played.append
+    await d._sync_listener()
+    assert d.wake.active and d.status()["phone"] is False
+    phone = await Phone.open(d)
+    await voice_on(phone)
+    await until(lambda: not d.wake.active)  # no wake word or look to talk on the PC
+    assert d.phone_in_use and d.status()["phone"] is True
+    await phone.wait(lambda e: e["event"] == "phone" and e["in_use"] is True)  # as the desktop gets it
+    await d._set("wake.look_to_talk", "on")  # settings changed meanwhile do not wake it
+    await d._set("wake.enabled", "on")
+    assert not d.wake.active
+    await speak(phone)  # the reply and its sounds are the phone's
+    await phone.wait(lambda e: e["event"] == "done")
+    assert phone.frames and not d.out.writes and played == []
+    asking = asyncio.create_task(d._ask_user("Delete the old logs?"))  # from the worker, say
+    await phone.wait(lambda e: e["event"] == "confirm_request")
+    await asyncio.sleep(0.05)
+    assert not d.out.writes and played == []  # shown, not asked aloud on the PC
+    d.session.answer(False)
+    assert await asking is False
+    await phone.send({"cmd": "voice_stop"})
+    await until(lambda: d.wake.active)  # back as configured
+    assert not d.phone_in_use and d.status()["phone"] is False
+    await phone.wait(lambda e: e["event"] == "phone" and e["in_use"] is False)
+    assert d.wake.log == ["start", "stop", "start"]
+    await phone.close()
+
+
+async def test_a_turn_started_at_the_pc_is_the_pcs_while_a_phone_holds_voice_mode(d, tmp_path):
+    """The hotkey works as before: its turn shows and plays on the PC (phone false for
+    it, with no flicker), and the phone is in use again once it ends."""
+    from tests.test_daemon import Client
+
+    d.wake = FakeWake()
+    d.voiceprints = Voiceprints(tmp_path / "v.json")
+    await d._sync_listener()
+    phone = await Phone.open(d)
+    await voice_on(phone)
+    await phone.wait(lambda e: e["event"] == "phone" and e["in_use"] is True)
+    pc = await Client.open(d)
+    await pc.send({"cmd": "ptt_start", "quiet": True})
+    assert await pc.line() == {"ok": True}
+    await until(lambda: not d.phone_in_use)
+    assert d.status()["phone"] is False
+    await pc.send({"cmd": "ptt_stop"})
+    lines = await pc.until_done()
+    assert lines[-1]["done"] and d.out.writes and not phone.frames  # the PC's reply
+    await phone.wait(lambda e: e["event"] == "phone" and e["in_use"] is True and len(kinds(phone, "phone")) == 3)
+    assert [e["in_use"] for e in kinds(phone, "phone")] == [True, False, True]
+    assert d.phone_in_use and not d.wake.active
+    await pc.close()
+    await phone.close()
+
+
+async def test_a_voice_mode_turn_keeps_the_phone_in_use_after_voice_mode_goes_off(sock_dir, tmp_path):
+    script = [(0.0, TextDelta("Working on it.")), (0.4, TextDelta("Done.")), (0.0, TurnDone())]
+    d = await started(sock_dir, brain=FakeBrain(script))
+    try:
+        d.wake = FakeWake()
+        d.voiceprints = Voiceprints(tmp_path / "v.json")
+        await d._sync_listener()
+        phone = await Phone.open(d)
+        await voice_on(phone)
+        await speak(phone)
+        await until(lambda: d.session.turn_out() is not None)
+        await phone.send({"cmd": "voice_stop"})  # or the phone went silent: its turn goes on
+        await phone.wait(lambda e: e["event"] == "voice" and e["phase"] == "off")
+        await asyncio.sleep(0.1)
+        assert d.web.voice.holder is None and d.phone_in_use and not d.wake.active
+        await phone.wait(lambda e: e["event"] == "done")
+        await until(lambda: d.wake.active)  # now it is over
+        assert not d.phone_in_use and [e["in_use"] for e in kinds(phone, "phone")] == [True, False]
+        await phone.close()
+    finally:
+        await d.close()
 
 
 async def test_voice_mode_runs_a_turn_per_utterance_and_keeps_listening(d):

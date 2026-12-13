@@ -203,6 +203,41 @@ ShellRoot {
         shell.check("background job shows the mascot working", h.phase === "idle" && shell.find(widget, "barMascot").phase === "acting", [h.phase, shell.find(widget, "barMascot").phase])
         h.receive(JSON.stringify({ event: "progress", text: "Done", job_id: "j1", done: true, ok: true }))
         shell.check("mascot rests when the job is done", shell.find(widget, "barMascot").phase === "idle", shell.find(widget, "barMascot").phase)
+        // A phone's turn: the desktop companion keeps out of it, but still points when asked.
+        var c = widget.companion
+        h.clearMascot()
+        h.receive(JSON.stringify({ event: "phone", in_use: true }))
+        h.receive(JSON.stringify({ event: "state", state: "speaking" }))
+        h.receive(JSON.stringify({ event: "speech", text: "Said on the phone." }))
+        shell.check("companion keeps out of a phone's turn", h.phoneInUse === true && !c.activeNow
+          && c.shown === c.tuneShown, [h.phoneInUse, c.activeNow, c.shown])
+        h.receive(JSON.stringify({ event: "state", state: "idle" }))
+        shell.check("and does not linger after it", !c.activeNow && c.shown === c.tuneShown, [c.activeNow, c.shown])
+        h.receive(JSON.stringify({ event: "mascot", action: "point", x: 300, y: 200, label: "Here", duration: 2 }))
+        shell.check("pointing still shows while the phone is in use", c.activeNow === true, c.activeNow)
+        h.clearMascot()
+        // A turn started at the PC while the phone still holds voice mode: the daemon says
+        // phone false for it, so it shows with its question card, and its reply stays up to
+        // be read once the phone is back in use, until the phone's next turn starts.
+        h.receive(JSON.stringify({ event: "phone", in_use: false }))
+        h.receive(JSON.stringify({ event: "state", state: "confirming" }))
+        h.receive(JSON.stringify({ event: "confirm_request", id: "q1", question: "Delete the old logs?" }))
+        var yes = shell.find(c, "bubbleYesButton")
+        shell.check("a PC turn shows with its question while the phone holds voice mode", c.shown && c.interactive
+          && yes !== null && yes.visible, [c.shown, c.interactive, yes ? yes.visible : null])
+        h.receive(JSON.stringify({ event: "state", state: "speaking" }))
+        h.receive(JSON.stringify({ event: "speech", text: "Deleted them." }))
+        h.receive(JSON.stringify({ event: "state", state: "idle" }))
+        h.receive(JSON.stringify({ event: "phone", in_use: true }))
+        shell.check("its reply lingers once the phone is back in use", c.lingering && c.shown, [c.lingering, c.shown])
+        h.receive(JSON.stringify({ event: "state", state: "thinking" }))
+        shell.check("until the phone's next turn starts", !c.lingering && !c.activeNow && c.shown === c.tuneShown,
+          [c.lingering, c.activeNow, c.shown])
+        h.receive(JSON.stringify({ event: "state", state: "idle" }))
+        h.receive(JSON.stringify({ event: "phone", in_use: false }))
+        h.receive(JSON.stringify({ event: "state", state: "listening" }))
+        shell.check("companion is back once the phone is put down", !h.phoneInUse && c.activeNow === true, [h.phoneInUse, c.activeNow])
+        h.receive(JSON.stringify({ event: "state", state: "idle" }))
         shell.check("say", h.say("  open the browser  "))
         h.stop()
         shell.step = 3

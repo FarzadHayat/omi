@@ -142,6 +142,24 @@ class FakeAudioIn:
 Script = list[tuple[float, BrainEvent]]
 
 
+class FakeWake:
+    """The desktop wake listener as the daemon drives it: logs each real start and stop."""
+
+    def __init__(self) -> None:
+        self.active = False
+        self.log: list[str] = []
+
+    async def start(self) -> None:
+        if not self.active:
+            self.log.append("start")
+        self.active = True
+
+    async def stop(self) -> None:
+        if self.active:
+            self.log.append("stop")
+        self.active = False
+
+
 class FakeEndpoint:
     """A speech detector (the EndpointDetector contract) that calls a chunk speech when it
     is loud: `onset` loud chunks in a row start speech, then `silence` quiet ones end it."""
