@@ -116,6 +116,36 @@ def test_window_matching(monkeypatch):
     assert hyprland.find_window(CLIENTS, "slack") is None
 
 
+async def test_list_windows_reports_workspace_per_monitor(monkeypatch):
+    clients = [
+        {"address": "0x1", "class": "chromium", "title": "Chromium", "workspace": {"id": 1, "name": "1"}, "monitor": 0,
+         "focusHistoryID": 0},
+        {"address": "0x2", "class": "foot", "title": "foot", "workspace": {"id": 2, "name": "2"}, "monitor": 0},
+        {"address": "0x3", "class": "folio", "title": "folio", "workspace": {"id": 12, "name": "12"}, "monitor": 1},
+        {"address": "0x4", "class": "agent", "title": "agent", "workspace": {"name": "special:qconsole"}, "monitor": 0},
+        {"address": "0x5", "class": "gone", "title": "", "workspace": {"id": 3}, "mapped": False},
+    ]
+    monitors = [{"id": 0, "name": "eDP-1"}, {"id": 1, "name": "DP-2"}]
+    monkeypatch.setattr(hyprland, "hypr_query", lambda what: {"clients": clients, "monitors": monitors}[what])
+    r = await hyprland.list_windows()
+    assert [(w["address"], w["workspace"], w["special_workspace"], w["monitor"]) for w in r.data] == [
+        ("0x1", 1, None, "eDP-1"), ("0x2", 2, None, "eDP-1"), ("0x3", 2, None, "DP-2"), ("0x4", None, "qconsole", "eDP-1")]
+    assert [w["focused"] for w in r.data] == [True, False, False, False]
+    assert r.text == ("4 windows. Workspace 2 on DP-2: folio. Workspace 1 on eDP-1: chromium. "
+                      "Workspace 2 on eDP-1: foot. Scratchpad qconsole on eDP-1: agent.")
+
+
+async def test_list_windows_one_monitor_text(monkeypatch):
+    clients = [
+        {"address": "0x1", "class": "flea", "title": "Flea", "workspace": {"id": 6}, "monitor": 0},
+        {"address": "0x2", "class": "folio", "title": "Documents", "workspace": {"id": 6}, "monitor": 0},
+        {"address": "0x3", "class": "chromium", "title": "", "workspace": {"id": 1}, "monitor": 0},
+    ]
+    monkeypatch.setattr(hyprland, "hypr_query", lambda what: {"clients": clients, "monitors": [{"id": 0, "name": "DP-2"}]}[what])
+    r = await hyprland.list_windows()
+    assert r.text == "3 windows. Workspace 1: chromium. Workspace 6: flea; folio: Documents."
+
+
 async def test_browser_tab_targets_the_focused_browser(monkeypatch):
     sent = []
 

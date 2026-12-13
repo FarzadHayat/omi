@@ -98,13 +98,62 @@ def _check_workspace(n: Any) -> int:
 # --- window matching ---
 
 
-def _summary(c: dict) -> dict:
+SLOTS = 10  # Omarchy gives each monitor its own block of ten workspace ids
+
+
+def workspace_slot(c: dict) -> int | None:
+    """The workspace number the window sits on, as the user and the workspace tools
+    count it: 1 to 10 on its own monitor. None for special workspaces (scratchpads)."""
+    ws = c.get("workspace") or {}
+    wid = ws.get("id")
+    if wid is None:
+        name = str(ws.get("name") or "")
+        wid = int(name) if name.isdigit() else None
+    if wid is None or wid < 1:
+        return None
+    return (wid - 1) % SLOTS + 1
+
+
+def _special_name(c: dict) -> str:
+    name = str((c.get("workspace") or {}).get("name") or "")
+    return name.removeprefix("special:") or "scratchpad"
+
+
+def _summary(c: dict, monitors: dict[int, str] | None = None) -> dict:
     return {
         "address": c.get("address"),
         "class": c.get("class") or c.get("initialClass") or "",
         "title": c.get("title") or "",
-        "workspace": (c.get("workspace") or {}).get("name"),
+        "workspace": workspace_slot(c),
+        "special_workspace": None if workspace_slot(c) else _special_name(c),
+        "monitor": (monitors or {}).get(c.get("monitor"), c.get("monitor")),
+        "focused": bool(c.get("focusHistoryID") == 0),
     }
+
+
+def _monitor_names() -> dict[int, str]:
+    try:
+        return {m["id"]: m["name"] for m in hypr_query("monitors") or [] if "id" in m}
+    except (OSError, ValueError):
+        return {}
+
+
+def _where(w: dict, many_monitors: bool) -> str:
+    place = f"Workspace {w['workspace']}" if w["workspace"] else f"Scratchpad {w['special_workspace']}"
+    return f"{place} on {w['monitor']}" if many_monitors and w.get("monitor") is not None else place
+
+
+def describe_layout(windows: list[dict], clients: list[dict]) -> str:
+    """Every window grouped by workspace, for the model to plan moves from."""
+    many = len({w.get("monitor") for w in windows}) > 1
+    groups: dict[str, list[str]] = {}
+    order = sorted(range(len(windows)), key=lambda i: (
+        str(windows[i].get("monitor")) if many else "", windows[i]["workspace"] is None, windows[i]["workspace"] or 0))
+    for i in order:
+        groups.setdefault(_where(windows[i], many), []).append(_label(clients[i]))
+    parts = [f"{place}: {'; '.join(names)}." for place, names in groups.items()]
+    count = "1 window" if len(windows) == 1 else f"{len(windows)} windows"
+    return f"{count}. " + " ".join(parts)
 
 
 def _word(pattern: str) -> re.Pattern[str]:
@@ -150,18 +199,20 @@ def _label(c: dict) -> str:
 
 async def list_windows() -> ToolResult:
     clients = [c for c in hypr_query("clients") if c.get("mapped", True)]
-    data = [_summary(c) for c in clients]
-    if not data:
-        return ToolResult(True, "No windows are open.", data)
-    names = ", ".join(_label(c) for c in clients[:8])
-    return ToolResult(True, f"{len(data)} windows: {names}.", data)
+    if not clients:
+        return ToolResult(True, "No windows are open.", [])
+    monitors = _monitor_names()
+    data = [_summary(c, monitors) for c in clients]
+    return ToolResult(True, describe_layout(data, clients), data)
 
 
 async def active_window() -> ToolResult:
     c = hypr_query("activewindow") or {}
     if not c.get("address"):
         return ToolResult(True, "No window is focused.", None)
-    return ToolResult(True, f"The focused window is {_label(c)}.", _summary(c))
+    w = _summary(c, _monitor_names())
+    where = _where(w, False).lower().replace("scratchpad", "the scratchpad", 1)
+    return ToolResult(True, f"The focused window is {_label(c)}, on {where}.", w)
 
 
 async def focus_window(query: str) -> ToolResult:
@@ -261,8 +312,9 @@ def tools() -> list[Tool]:
         Tool("launch_or_focus", "Open an app, or switch to it if it is already open.",
              obj({"app": {"type": "string", "description": "app name, like browser or spotify"}}, ["app"]),
              "reversible", launch_or_focus),
-        Tool("list_windows", "List the open windows.", obj(), "read", list_windows),
-        Tool("active_window", "Tell which window is focused.", obj(), "read", active_window),
+        Tool("list_windows", "List every open window with the workspace (1 to 10) and monitor it is on.", obj(), "read",
+             list_windows),
+        Tool("active_window", "Tell which window is focused and which workspace it is on.", obj(), "read", active_window),
         Tool("focus_window", "Switch to an open window by app name or title.",
              obj({"query": q}, ["query"]), "reversible", focus_window),
         Tool("close_window", "Close a window by app name or title; empty closes the focused one.",
