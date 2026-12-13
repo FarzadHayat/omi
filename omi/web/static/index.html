@@ -11,6 +11,7 @@
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/theme.css">
+<link rel="modulepreload" href="/mascot/mascot.js">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -35,25 +36,35 @@
   <p id="lock-msg" class="lock-msg" role="status" aria-live="polite" aria-atomic="true"></p>
 </section>
 
-<main class="app" data-state="connecting" hidden>
+<main class="app" data-state="connecting" data-call="off" hidden>
   <header class="bar">
-    <div class="brand">
-      <svg class="omi-face" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
+    <h1 id="name">Omi</h1>
+    <div class="bar-end">
+        <button type="button" id="history-open" class="round small-round" aria-haspopup="dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span class="sr-only">History</span>
+        </button>
+        <button type="button" id="lock-now" class="quiet small" hidden>Lock</button>
+    </div>
+  </header>
+
+  <section class="stage" aria-labelledby="name">
+    <div id="mascot" class="mascot" aria-hidden="true">
+      <svg class="omi-face fallback" viewBox="0 0 64 64" aria-hidden="true">
         <rect x="4" y="8" width="56" height="48" rx="14" class="omi-shell"/>
         <rect x="11" y="15" width="42" height="34" rx="9" class="omi-visor"/>
         <rect x="20" y="23" width="8" height="16" rx="4" class="omi-eye"/>
         <rect x="36" y="23" width="8" height="16" rx="4" class="omi-eye"/>
       </svg>
-      <h1 id="name">Omi</h1>
     </div>
-    <div class="bar-end">
-      <p class="state" role="status" aria-live="polite" aria-atomic="true"><span class="shape" aria-hidden="true"></span><span id="state-text">Connecting</span></p>
-      <button type="button" id="lock-now" class="quiet" hidden>Lock</button>
+    <p class="state"><span class="shape" aria-hidden="true"></span><span id="state-text">Connecting</span></p>
+    <p id="state-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
+    <div class="captions" aria-live="polite">
+      <p id="cap-user" class="cap user" hidden><span class="sr-only">You: </span><span class="cap-text"></span></p>
+      <p id="cap-omi" class="cap omi" hidden><span class="sr-only who">Omi: </span><span class="cap-text"></span></p>
+      <p id="cap-note" class="cap note" hidden></p>
     </div>
-  </header>
-
-  <section class="log" id="log" aria-label="Conversation" tabindex="0">
-    <ol id="transcript" aria-live="polite" aria-relevant="additions"></ol>
+    <button type="button" id="away" class="away" hidden>While you were away</button>
   </section>
 
   <section class="confirm" id="confirm" role="alertdialog" aria-labelledby="confirm-q" aria-describedby="confirm-detail" hidden>
@@ -65,23 +76,48 @@
     </div>
   </section>
 
-  <section class="controls" aria-label="Voice">
-    <button type="button" id="voice" class="voice" aria-pressed="false" disabled>
-      <span class="voice-shape" aria-hidden="true"></span>
-      <span class="voice-label">Voice</span>
-      <span class="voice-mode" aria-hidden="true">Off</span>
-    </button>
-    <button type="button" id="talk" class="talk" aria-pressed="false">
-      <span class="talk-label">Talk</span>
-    </button>
-    <button type="button" id="stop" class="stop">Stop</button>
-  </section>
-
-  <form id="compose" class="compose" autocomplete="off">
+  <form id="compose" class="compose" autocomplete="off" hidden>
     <label for="text" class="sr-only">Message</label>
     <input id="text" name="text" type="text" maxlength="2000" enterkeyhint="send" autocapitalize="sentences">
     <button type="submit" id="send">Send</button>
   </form>
+
+  <section class="dock" aria-label="Call">
+    <div class="dock-start">
+      <button type="button" id="mute" class="round mute" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>
+          <path class="slash" d="M4 4l16 16"/>
+        </svg>
+        <span class="sr-only">Mute</span>
+      </button>
+    </div>
+    <button type="button" id="call" class="call" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M6.6 3.5l2.6 3.1c.5.6.5 1.4 0 2L8 10c.9 2.2 3.8 5.1 6 6l1.4-1.2c.6-.5 1.4-.5 2 0l3.1 2.6c.6.5.7 1.4.2 2l-1.4 1.7c-.6.7-1.5 1-2.4.8C10.6 20.4 3.6 13.4 2.1 7.1c-.2-.9.1-1.8.8-2.4l1.7-1.4c.6-.5 1.5-.4 2 .2z"/>
+      </svg>
+      <span class="call-label">Call</span>
+    </button>
+    <div class="dock-end">
+      <button type="button" id="keyboard" class="round" aria-expanded="false" aria-controls="compose">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2.5" y="6" width="19" height="12" rx="2.5"/>
+          <path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M6 14h.01M18 14h.01M9 14h6"/>
+        </svg>
+        <span class="sr-only">Keyboard</span>
+      </button>
+    </div>
+  </section>
 </main>
+
+<dialog id="history" class="history" aria-labelledby="history-title" closedby="any">
+  <header class="history-bar">
+    <h1 id="history-title">Conversation</h1>
+    <form method="dialog"><button type="submit" class="quiet small" autofocus>Close</button></form>
+  </header>
+  <section class="log" id="log" aria-labelledby="history-title" tabindex="0">
+    <ol id="transcript"></ol>
+  </section>
+</dialog>
 </body>
 </html>

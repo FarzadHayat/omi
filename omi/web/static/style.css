@@ -134,13 +134,14 @@ button:active { scale: 0.97; }
   font-weight: 600;
 }
 
-/* --- layout --- */
+/* --- layout: header, the face, captions, then the call controls at the bottom --- */
 
 .app {
   --state: var(--muted);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto auto auto;
-  grid-template-areas: "bar" "log" "confirm" "controls" "compose";
+  grid-template-areas: "bar" "stage" "confirm" "compose" "dock";
   gap: 12px;
   flex: 1 1 auto;
   min-block-size: 0;
@@ -148,9 +149,9 @@ button:active { scale: 0.97; }
   max-inline-size: 48rem;
   margin-inline: auto;
   padding:
-    max(12px, env(safe-area-inset-top, 0px))
+    max(10px, env(safe-area-inset-top, 0px))
     max(var(--gutter), env(safe-area-inset-right, 0px))
-    max(12px, env(safe-area-inset-bottom, 0px))
+    max(16px, env(safe-area-inset-bottom, 0px))
     max(var(--gutter), env(safe-area-inset-left, 0px));
 }
 
@@ -160,31 +161,53 @@ button:active { scale: 0.97; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
 }
+.bar-end { display: flex; align-items: center; gap: 10px; }
+.round.small-round { inline-size: 44px; block-size: 44px; }
 .bar h1 { margin: 0; font-size: 1.125rem; font-weight: 600; letter-spacing: 0.01em; }
-.brand { display: inline-flex; align-items: center; gap: 10px; }
-.bar-end { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.bar .quiet { min-block-size: 44px; min-inline-size: 44px; padding-inline: 16px; font-size: 0.9375rem; }
-.lock .omi-face .omi-shell, .lock .omi-face .omi-eye { fill: var(--fg); }
+.quiet.small { min-block-size: 44px; min-inline-size: 44px; padding-inline: 16px; font-size: 0.9375rem; }
+
 .omi-face .omi-shell { fill: var(--fg); transition: fill 160ms ease-out; }
 .omi-face .omi-visor { fill: var(--bg); }
-.omi-face .omi-eye { fill: var(--fg); transform-origin: center; transition: fill 160ms ease-out, transform 160ms ease-out; }
-.app[data-state="listening"] .omi-face .omi-shell,
-.app[data-state="listening"] .omi-face .omi-eye { fill: var(--accent); }
-.app[data-state="acting"] .omi-face .omi-shell { fill: var(--accent); }
-.app[data-state="confirming"] .omi-face .omi-shell,
-.app[data-state="confirming"] .omi-face .omi-eye { fill: var(--yellow); }
-.app:is([data-state="offline"], [data-state="connecting"]) .omi-face { opacity: 0.45; }
+.omi-face .omi-eye { fill: var(--fg); }
 
-/* --- state indicator: shape, text and colour --- */
+/* --- the face you talk to --- */
+
+.stage {
+  grid-area: stage;
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-block-size: 0;
+  text-align: center;
+}
+.mascot {
+  /* As big as the space allows, leaving room for the state and two caption lines. */
+  --face: min(94cqi, calc(100cqb - 10.5rem), 30rem);
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: max(var(--face), 7rem);
+  block-size: max(var(--face), 7rem);
+}
+/* The desktop companion's halo spills 12% outside the face: keep it inside the box. */
+.mascot > svg.omi-mascot { inline-size: 82%; block-size: 82%; }
+.mascot > .fallback { inline-size: 62%; block-size: 62%; }
+.app[data-state="listening"] .fallback .omi-shell { fill: var(--accent); }
+.app[data-state="confirming"] .fallback .omi-shell { fill: var(--yellow); }
+.app:is([data-state="offline"], [data-state="connecting"]) .mascot { opacity: 0.5; }
+
+/* --- state label: shape, text and colour --- */
 
 .state {
   display: inline-flex;
   align-items: center;
   gap: 10px;
   margin: 0;
-  min-block-size: 36px;
+  min-block-size: 34px;
   padding: 4px 14px 4px 12px;
   border: 1px solid color-mix(in srgb, var(--state) 55%, transparent);
   border-radius: 999px;
@@ -216,28 +239,230 @@ button:active { scale: 0.97; }
 .app[data-state="acting"] .shape { border-radius: 2px; background: currentColor; }
 .app[data-state="confirming"] { --state: var(--yellow); }
 .app[data-state="confirming"] .shape { border-radius: 2px; rotate: 45deg; scale: 0.85; background: currentColor; }
-.app:is([data-state="offline"], [data-state="connecting"]) .shape { border-style: dashed; }
+.app[data-state="calling"] { --state: var(--fg); }
+.app[data-state="elsewhere"] { --state: var(--muted); }
+.app[data-state="elsewhere"] .shape { border-style: double; border-width: 4px; }
+.app:is([data-state="offline"], [data-state="connecting"], [data-state="calling"]) .shape { border-style: dashed; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .app[data-state="thinking"] .shape { animation: spin 0.9s linear infinite; }
+  .app:is([data-state="thinking"], [data-state="calling"]) .shape { animation: spin 0.9s linear infinite; }
   .app[data-state="listening"] .shape { animation: beat 1.2s ease-in-out infinite; }
 }
 @keyframes spin { to { rotate: 1turn; } }
 @keyframes beat { 50% { scale: 0.7; } }
 
-/* --- transcript --- */
+/* --- live captions: the last thing you said and the last thing Omi said --- */
+
+.captions {
+  display: grid;
+  gap: 4px;
+  inline-size: 100%;
+  max-inline-size: 34rem;
+  min-block-size: 0;
+}
+.cap {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-wrap: pretty;
+}
+.cap.user { color: var(--muted); font-size: 0.9375rem; }
+.cap.omi { font-size: 1.0625rem; font-weight: 500; -webkit-line-clamp: 3; line-clamp: 3; }
+.cap.note { color: var(--muted); font-size: 0.875rem; font-weight: 600; }
+.cap.note.error { color: var(--red); }
+
+.away {
+  min-block-size: 44px;
+  padding-inline: 18px;
+  background: transparent;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  color: var(--fg);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+/* --- confirmation --- */
+
+.confirm {
+  grid-area: confirm;
+  justify-self: center;
+  inline-size: 100%;
+  max-inline-size: 34rem;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 2px solid var(--yellow);
+}
+.confirm .question { margin: 0 0 4px; font-weight: 600; }
+.confirm .detail {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font: 0.875rem/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  overflow-wrap: anywhere;
+  max-block-size: 6.5em;
+  overflow-y: auto;
+}
+.answers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-block-start: 10px;
+}
+.answers button {
+  min-block-size: 56px;
+  border: 0;
+  font-weight: 700;
+  font-size: 1.125rem;
+  color: var(--bg-deep);
+}
+.answers .yes { background: var(--green); }
+.answers .no { background: var(--red); }
+
+/* --- typed message (behind the keyboard button) --- */
+
+.compose {
+  grid-area: compose;
+  justify-self: center;
+  inline-size: 100%;
+  max-inline-size: 34rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.compose input {
+  min-block-size: var(--target);
+  min-inline-size: 0;
+  padding: 0 18px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--fg) 22%, transparent);
+  background: var(--surface);
+  font-size: 1rem;
+}
+.compose button {
+  padding-inline: 20px;
+  border: 0;
+  background: var(--surface);
+  font-weight: 600;
+}
+
+/* --- call controls --- */
+
+.dock {
+  grid-area: dock;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+}
+.dock-start, .dock-end { display: flex; align-items: center; gap: 14px; }
+.dock-start { justify-content: flex-end; }
+.dock-end { justify-content: flex-start; }
+
+.round {
+  display: grid;
+  place-items: center;
+  inline-size: 52px;
+  block-size: 52px;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--fg) 22%, transparent);
+  background: var(--surface);
+}
+.round svg, .call svg {
+  inline-size: 24px;
+  block-size: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.round[aria-expanded="true"] { border-color: var(--fg); }
+.mute .slash { display: none; }
+.mute[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.mute[aria-pressed="true"] .slash { display: inline; }
+
+.call {
+  --call: clamp(76px, 22vw, 92px);
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 2px;
+  inline-size: var(--call);
+  block-size: var(--call);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--green);
+  color: var(--bg-deep);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--green) 20%, transparent);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.call svg { inline-size: 32px; block-size: 32px; fill: currentColor; stroke: none; transition: rotate 180ms ease-out; }
+/* In a call: red, and the handset turns down to hang up. */
+.call[data-on] {
+  background: var(--red);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--red) 22%, transparent);
+}
+.call[data-on] svg { rotate: 135deg; }
+.call:disabled { opacity: 0.45; cursor: not-allowed; }
+@media (prefers-reduced-motion: no-preference) {
+  .app[data-call="starting"] .call { animation: ring 1.2s ease-in-out infinite; }
+}
+@keyframes ring {
+  50% { box-shadow: 0 0 0 14px color-mix(in srgb, var(--red) 14%, transparent); }
+}
+
+/* --- history --- */
+
+.history {
+  inline-size: min(40rem, 100vw - 24px);
+  max-inline-size: none;
+  block-size: min(46rem, 100dvh - 24px);
+  max-block-size: none;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+  border-radius: 18px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.history[open] { display: flex; flex-direction: column; }
+.history:modal { overscroll-behavior: contain; }
+.history::backdrop {
+  background: color-mix(in srgb, var(--bg-deep) 70%, transparent);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.history-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 10px 18px;
+  border-block-end: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.history-bar h1 { margin: 0; font-size: 1.125rem; font-weight: 600; }
+.history-bar form { margin: 0; }
 
 .log {
-  grid-area: log;
+  flex: 1 1 auto;
+  min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-radius: 12px;
+  padding: 12px 14px;
   scroll-padding-block: 12px;
 }
 .log ol {
   list-style: none;
   margin: 0;
-  padding: 4px 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -267,7 +492,6 @@ button:active { scale: 0.97; }
   text-align: center;
 }
 .log li.error { color: var(--red); }
-
 .log li.divider {
   align-self: stretch;
   max-inline-size: 100%;
@@ -287,186 +511,37 @@ button:active { scale: 0.97; }
   border-block-start: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
 }
 
-/* --- confirmation --- */
-
-.confirm {
-  grid-area: confirm;
-  padding: 14px;
-  border-radius: 16px;
-  background: var(--surface);
-  border: 2px solid var(--yellow);
-}
-.confirm[hidden] { display: none; }
-.confirm .question { margin: 0 0 4px; font-weight: 600; }
-.confirm .detail {
-  margin: 0 0 4px;
-  color: var(--muted);
-  font: 0.875rem/1.4 ui-monospace, "SF Mono", Menlo, monospace;
-  overflow-wrap: anywhere;
-  max-block-size: 6.5em;
-  overflow-y: auto;
-}
-.answers {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin-block-start: 10px;
-}
-.answers button {
-  min-block-size: 56px;
-  border: 0;
-  font-weight: 700;
-  font-size: 1.125rem;
-  color: var(--bg-deep);
-}
-.answers .yes { background: var(--green); }
-.answers .no { background: var(--red); }
-
-/* --- talk and stop --- */
-
-.controls {
-  grid-area: controls;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  gap: 16px;
-  padding-block: 4px;
-}
-.talk {
-  grid-column: 2;
-  inline-size: var(--talk);
-  block-size: var(--talk);
-  border: 0;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--bg-deep);
-  font-size: 1.25rem;
-  font-weight: 700;
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent);
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-}
-.talk[aria-pressed="true"] {
-  background: var(--red);
-  box-shadow: 0 0 0 10px color-mix(in srgb, var(--red) 30%, transparent);
-}
-.talk:disabled { opacity: 0.45; cursor: not-allowed; }
-.voice {
-  grid-column: 1;
-  justify-self: end;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-inline-size: 76px;
-  min-block-size: 76px;
-  padding: 8px 10px;
-  border-radius: 22px;
-  background: transparent;
-  border: 1.5px solid color-mix(in srgb, var(--fg) 35%, transparent);
-  font-weight: 600;
-  line-height: 1.1;
-}
-.voice-mode { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-/* Off: an empty ring. On: three bars in the colour and motion of Omi's state. */
-.voice-shape {
-  inline-size: 18px;
-  block-size: 18px;
-  border: 2px solid currentColor;
-  border-radius: 50%;
-}
-.voice[aria-pressed="true"] {
-  border: 3px solid var(--state);
-  background: color-mix(in srgb, var(--state) 16%, transparent);
-}
-.voice[aria-pressed="true"] .voice-mode { color: var(--fg); }
-.voice[aria-pressed="true"] .voice-shape {
-  border: 0;
-  border-radius: 1px;
-  background: linear-gradient(currentColor, currentColor) 0 50% / 4px 55% no-repeat,
-              linear-gradient(currentColor, currentColor) 50% 50% / 4px 100% no-repeat,
-              linear-gradient(currentColor, currentColor) 100% 50% / 4px 55% no-repeat;
-}
-.voice:disabled { opacity: 0.45; cursor: not-allowed; }
-.app[data-voice="on"] .talk:disabled { opacity: 0.25; }
-.stop {
-  grid-column: 3;
-  justify-self: start;
-  padding-inline: 22px;
-  background: transparent;
-  border: 1.5px solid color-mix(in srgb, var(--fg) 35%, transparent);
-  font-weight: 600;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .talk[aria-pressed="true"] { animation: ring 1.4s ease-in-out infinite; }
-  .app[data-state="listening"] .voice[aria-pressed="true"] .voice-shape,
-  .app[data-state="speaking"] .voice[aria-pressed="true"] .voice-shape { animation: beat 1.2s ease-in-out infinite; }
-}
-@keyframes ring {
-  50% { box-shadow: 0 0 0 16px color-mix(in srgb, var(--red) 18%, transparent); }
-}
-
-/* --- typed message --- */
-
-.compose {
-  grid-area: compose;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-}
-.compose input {
-  min-block-size: var(--target);
-  min-inline-size: 0;
-  padding: 0 18px;
-  border-radius: 999px;
-  border: 1.5px solid color-mix(in srgb, var(--fg) 22%, transparent);
-  background: var(--surface);
-  font-size: 1rem;
-}
-.compose button {
-  padding-inline: 20px;
-  border: 0;
-  background: var(--surface);
-  font-weight: 600;
-}
-
-/* Phone held sideways: transcript on the left, voice controls on the right. */
+/* Phone held sideways: the face on the left, everything you touch on the right. */
 @media (orientation: landscape) and (max-height: 560px) {
   .app {
-    --talk: clamp(96px, 30vh, 140px);
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 22rem);
     grid-template-rows: auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "bar controls" "log controls" "confirm controls" "compose controls";
+    grid-template-areas: "bar bar" "stage confirm" "stage compose" "stage dock";
     max-inline-size: none;
-    column-gap: 20px;
+    column-gap: 24px;
   }
-  .controls {
-    grid-template-columns: auto;
-    grid-template-rows: auto auto auto;
-    justify-items: center;
-    align-content: center;
-  }
-  .voice, .talk, .stop { grid-column: 1; justify-self: center; }
-  .voice { min-block-size: 56px; flex-direction: row; gap: 8px; padding-inline: 16px; border-radius: 999px; }
+  .confirm { align-self: end; }
+  .mascot { --face: min(70cqi, calc(100cqb - 8rem), 30rem); }
+  .cap.omi { -webkit-line-clamp: 2; line-clamp: 2; }
 }
 
-/* Narrow phones: voice, talk and stop still fit on one row. */
-@media (max-width: 370px) {
-  .controls { gap: 8px; }
-  .voice { min-inline-size: 66px; padding-inline: 6px; }
-  .stop { padding-inline: 16px; }
+/* Very small phones: the controls still fit on one row. */
+@media (max-width: 350px) {
+  .dock { gap: 10px; }
+  .dock-start, .dock-end { gap: 8px; }
+  .round { inline-size: 46px; block-size: 46px; }
 }
 
-/* Tablet and desktop: roomier talk button. */
+/* Tablet and desktop: roomier. */
 @media (min-width: 700px) and (min-height: 700px) {
-  :root { --talk: clamp(140px, 22vmin, 200px); --gutter: 24px; }
+  :root { --gutter: 24px; }
+  .call { --call: 96px; }
+  .round { inline-size: 56px; block-size: 56px; }
+  .cap.omi { font-size: 1.1875rem; }
   .log li { max-inline-size: 75%; }
 }
 
 @media (forced-colors: active) {
-  .talk, .answers button, .primary { border: 2px solid ButtonText; }
-  .voice[aria-pressed="true"] { border: 4px double Highlight; }
+  .call, .round, .answers button, .primary { border: 2px solid ButtonText; }
+  .call[data-on], .mute[aria-pressed="true"] { border: 4px double Highlight; }
 }

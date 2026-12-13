@@ -365,6 +365,7 @@ class Token:
     unlocked_at: float  # when the fingerprint was last checked; rotation keeps it
     holder: Any = None  # the connection using it, or None while the phone is away
     away_since: float = 0.0
+    session: str = ""  # one unlock and the resumes that follow it: the same phone, reconnected
 
 
 @dataclass
@@ -519,12 +520,15 @@ class Passkeys:
         return entry["id"]
 
     # resume tokens
-    def issue(self, login: str, cred_id: str, holder: Any, unlocked_at: float | None = None) -> tuple[str, str]:
-        """A fresh resume token held by holder: (token, its hash)."""
+    def issue(self, login: str, cred_id: str, holder: Any, unlocked_at: float | None = None,
+              session: str = "") -> tuple[str, str]:
+        """A fresh resume token held by holder: (token, its hash). A new unlock starts a
+        new session; a resume passes the old one on."""
         self._prune()
         token = b64url(secrets.token_bytes(32))
         digest = hashlib.sha256(token.encode()).hexdigest()
-        self._tokens[digest] = Token(login, cred_id, self.clock() if unlocked_at is None else unlocked_at, holder)
+        self._tokens[digest] = Token(login, cred_id, self.clock() if unlocked_at is None else unlocked_at, holder,
+                                     session=session or b64url(secrets.token_bytes(16)))
         return token, digest
 
     def resume(self, token: Any, login: str, holder: Any) -> tuple[str, str, Any]:
@@ -539,8 +543,13 @@ class Passkeys:
             raise AuthError("locked")
         if not self._known(old):
             raise AuthError("this phone was removed")
-        new, digest = self.issue(login, old.cred_id, holder, unlocked_at=old.unlocked_at)
+        new, digest = self.issue(login, old.cred_id, holder, unlocked_at=old.unlocked_at, session=old.session)
         return new, digest, old.holder if old.holder is not holder else None
+
+    def session(self, digest: str | None) -> str:
+        """The unlock session this token belongs to (it survives resumes), or ""."""
+        tok = self._tokens.get(digest or "")
+        return tok.session if tok is not None else ""
 
     def check(self, digest: str | None) -> str | None:
         """Why the connection holding this token must lock again (its unlock ran out, or

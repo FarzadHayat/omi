@@ -125,3 +125,7 @@ passkey = true           # Lock the page with the phone's fingerprint (pair with
 lock_after_s = 300       # A phone away this long unlocks with its fingerprint again
 max_unlock_s = 43200     # And after this long in any case
 rp_id = ""               # Empty = this PC's Tailscale name (MagicDNS)
+# A phone's Call button talks to ElevenLabs straight from the phone when live calls are on
+# (brain.talker = "elevenlabs", elevenlabs.live_calls = true); the PC only signs the call.
+# Extra hosts its call may reach besides wss://api.elevenlabs.io: for tests only
+call_hosts = []

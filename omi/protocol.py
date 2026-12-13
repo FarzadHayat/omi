@@ -137,15 +137,22 @@ its unlock is older than web.max_unlock_s or its passkey was removed (checked ev
                                  never a running tool; speech while someone else talks to Omi or
                                  a turn from elsewhere runs is ignored. One phone at a time
                              {"cmd": "voice_stop"}
+                             {"cmd": "call_start"}, {"cmd": "call_end"}, {"cmd": "call_event", ...},
+                                 {"cmd": "call_state", ...}  the Call button (below)
                              {"cmd": "sync", "after": n}  replay the kept conversation events
                                  with a number above n, oldest first (after 0: the last 50)
                              {"cmd": "lock"}
     daemon -> phone, binary: reply audio, streamed clause by clause: a WEB_AUDIO_HEADER
                              (uint32 sample rate, uint32 turn number seq) then Int16 LE PCM
     daemon -> phone, text:   every event above, plus
-                             {"event": "hello", "name", "state", "confirm", "ready", "jobs"} on
-                                 unlock; jobs: the last background worker jobs, each
-                                 {"id", "task", "state", "step", "summary"}
+                             {"event": "hello", "name", "state", "confirm", "ready", "jobs", "mascot",
+                              "call"}
+                                 on unlock; jobs: the last background worker jobs, each
+                                 {"id", "task", "state", "step", "summary"}; mascot: the look
+                                 (ui.mascot, one of config.MASCOTS); call: a live call runs
+                                 (any device's)
+                             {"event": "mascot", "persona": "..."}  ui.mascot changed (only to
+                                 phones; the desktop's mascot events always carry "action")
                              {"event": "audio", "phase": "end|stop", "seq": n}  all of turn n's
                                  audio was sent, or drop what is left of it now
                              {"event": "done", "ok", "reply", "timing", "cancelled", "error"?}
@@ -162,13 +169,90 @@ its unlock is older than web.max_unlock_s or its passkey was removed (checked ev
 A phone's turns play their reply on that phone only. A turn keeps running on the PC
 when its phone drops off; its events stay in the ring for the next sync. Voice mode
 sends each utterance at 60 s (and ignores the rest of that speech until a pause);
-push-to-talk drops it.
+push-to-talk drops it. Typed text ("say") during any live call goes into the call as the
+user's words and is answered at once with {"event": "done", "ok": true, "reply": "",
+"timing": {}, "cancelled": false, "call": true}.
+
+The Call button. {"cmd": "call_start", "id"?: n} starts a call in one of two modes. id is
+the phone's own number for the call: every "call" event about it carries it back as
+"id", so a late "end" of an earlier call is not taken for the current one's.
+
+    phone mode, when live calls are set up (brain.talker "elevenlabs", elevenlabs.live_calls,
+    an agent id, and an API key or the ElevenLabs CLI on the PC): the phone talks to
+    ElevenLabs itself. The PC prepares the call as for a desktop one and sends, to that
+    phone only (never broadcast, never in the ring, never logged):
+
+        {"event": "call", "phase": "connect", "mode": "phone", "url": "<signed wss URL>",
+         "init": {"type": "conversation_initiation_client_data",
+                  "conversation_config_override"?: {"tts": {"voice_id": "..."}}},
+         "after": [{"type": "contextual_update", "text": "..."},
+                   {"type": "user_message", "text": "..."}?]}
+
+    The phone opens url (the raw ElevenLabs Conversational AI WebSocket, a short-lived
+    signed URL; the API key stays on the PC), sends init, and once it gets
+    conversation_initiation_metadata (user_input_audio_format must be pcm_16000, the
+    agent's output pcm_*) sends each "after" message in order. Then it streams the mic as
+    {"user_audio_chunk": "<base64 Int16 LE, 16 kHz mono>"}, plays each "audio" event's
+    audio_event.audio_base_64 (Int16 LE at the output rate), answers {"type": "ping",
+    "ping_event": {"event_id": n}} with {"type": "pong", "event_id": n} itself, and on
+    "interruption" stops playing at once. It tells the PC:
+
+        {"cmd": "call_state", "phase": "active"}   its ElevenLabs socket opened; without
+                                                   this (or a call_event) within 15 s the
+                                                   call ends
+        {"cmd": "call_state", "phase": "ended", "reason": "..."}  its socket closed
+        {"cmd": "call_event", "event": {...}}      every ElevenLabs event as received,
+                                                   except audio, ping and vad_score:
+                                                   conversation_initiation_metadata,
+                                                   user_transcript, agent_response,
+                                                   agent_response_correction,
+                                                   client_tool_call, interruption, ...
+
+    and sends into its socket, as is, each message the PC hands it:
+
+        {"event": "call_send", "message": {"type": "client_tool_result|user_message|
+                                           contextual_update|user_activity", ...}}
+
+    (the PC never hands it any other type). The PC runs tools and confirmations, records
+    transcripts and shows the call (voice_call events, to every subscriber) as for a
+    desktop call. A voice change applies from the next call.
+
+    pc mode, otherwise: {"event": "call", "phase": "connect", "mode": "pc"}, then voice mode
+    as with voice_start (its "voice" events follow), and the phone streams binary mic
+    frames to the PC. A phone-mode call that cannot get a signed URL from ElevenLabs
+    (unreachable, key revoked, CLI logged out) goes on in pc mode the same way, before the
+    phone ever had a URL.
+
+Either way {"cmd": "call_end"} ends it, and when the call is over the phone gets
+
+    {"event": "call", "phase": "end", "error"?: "...", "reason"?: "..."}
+
+(error: why a phone-mode call failed; reason: why pc-mode voice mode stopped, as in the
+voice event). One call at a time across the PC and every phone: call_start during
+another gets {"event": "call", "phase": "off", "reason": "busy"}; a call that cannot start
+gets {"event": "call", "phase": "off", "reason": "busy|error", "text": "..."}. call_start
+from a phone the PC still holds a call for (ending, or waiting for it after a drop) ends
+that one first: the phone asks only when it has none.
+
+A phone that locks ends its call on the PC. One whose Omi connection drops mid-call
+(passkeys on) keeps its call for 10 s: what the PC sends meanwhile is held, and the
+phone, resumed with its token, takes the call back with its next call_state or
+call_event ({"cmd": "call_state", "phase": "active", "id"?: n} first). A phone back too
+late, or another phone, gets {"event": "call", "phase": "end", "reason": "gone"} for a
+call_state active and must hang up. Tools and background work already started go on
+either way, and their events stay in the ring for the next sync; the next call from a
+phone is refused as busy until a tool left running is done.
+
+The page's CSP lets it connect to its own address and wss://api.elevenlabs.io only (and
+web.call_hosts, test servers). It serves /mascot/<name>.js (lowercase letters, digits
+and dashes) from omi/web/static/mascot/.
 """
 
 # Accepted while a phone is locked (web.passkey on); everything else needs an unlock.
 WEB_AUTH_COMMANDS = ("resume", "unlock", "pair_request", "pair", "register")
 WEB_COMMANDS = WEB_AUTH_COMMANDS + ("lock", "ptt_start", "ptt_stop", "say", "stop", "confirm", "played",
-                                   "voice_start", "voice_stop", "sync")
+                                   "voice_start", "voice_stop", "sync",
+                                   "call_start", "call_end", "call_event", "call_state")
 WEB_AUDIO_HEADER = "<II"  # struct format: sample rate, seq
 
 COMMANDS = ("say", "wav", "ptt_start", "ptt_stop", "stop", "call_start", "call_stop", "call_check", "call_setup", "confirm", "ask_confirm", "tool", "mascot",

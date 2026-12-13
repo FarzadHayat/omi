@@ -210,6 +210,9 @@ class WebConfig:
     # WebAuthn relying party: the page's host name. Empty means this machine's MagicDNS
     # name from `tailscale status --json`.
     rp_id: str = ""
+    # Extra hosts a phone's live call may connect to besides wss://api.elevenlabs.io, like
+    # "ws://127.0.0.1:9000": only for tests with a stand-in ElevenLabs server.
+    call_hosts: list[str] = field(default_factory=list)
     theme: str = str(Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state")) / "omarchy/current/theme/colors.toml")
 
 

@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 import httpx
@@ -49,21 +49,70 @@ socket_log = logging.getLogger(__name__ + ".socket")
 socket_log.setLevel(logging.CRITICAL + 1)
 
 
+# What Omi may send into a call whose socket another device holds (a phone): answers to
+# tool calls, the user's typed words and news, context, and "the user is still here".
+RELAY_SENDS = frozenset({"client_tool_result", "user_message", "contextual_update", "user_activity"})
+OUTPUT_FORMATS = ("pcm_8000", "pcm_16000", "pcm_22050", "pcm_24000", "pcm_32000", "pcm_44100", "pcm_48000")
+
+
 class CallError(RuntimeError):
     """A safe message for the person starting the call."""
 
 
-async def _signed_url(agent_id: str, key_env: str) -> str:
+class CallSocket(Protocol):
+    """One call's ElevenLabs messages, as JSON text: the WebSocket itself on the PC, or a
+    phone relaying its own socket (omi.web.phone_call). recv() raises ConnectionClosedOK
+    once the call has ended."""
+
+    async def recv(self) -> str | bytes: ...
+    async def send(self, message: str) -> None: ...
+
+
+def call_origins(extra: tuple[str, ...] | list[str] = ()) -> set[tuple[str, str]]:
+    """The (scheme, host[:port]) a signed call URL may lead to: ElevenLabs, plus test hosts
+    such as "ws://127.0.0.1:9000" (web.call_hosts; a bare host means wss)."""
+    out = {("wss", HOST)}
+    for origin in extra:
+        parts = urlsplit(origin if "://" in origin else f"wss://{origin}")
+        if parts.scheme in ("ws", "wss") and parts.netloc:
+            out.add((parts.scheme, parts.netloc.lower()))
+    return out
+
+
+async def _signed_url(agent_id: str, key_env: str, hosts: tuple[str, ...] | list[str] = ()) -> str:
     try:
         key = os.environ.get(key_env, "").strip()
         data = await _sign_with_key(agent_id, key) if key else await _sign_with_cli(agent_id, key_env)
         signed_url = data["signed_url"]
         url = urlsplit(signed_url)
-        if url.scheme != "wss" or url.netloc != HOST or url.path != CALL_PATH or not url.query:
+        if (url.scheme, url.netloc.lower()) not in call_origins(hosts) or url.path != CALL_PATH or not url.query:
             raise ValueError
         return signed_url
     except (httpx.HTTPError, AttributeError, KeyError, OSError, TimeoutError, TypeError, ValueError):
         raise CallError("Could not get a call connection from ElevenLabs.") from None
+
+
+def can_sign(key_env: str) -> bool:
+    """A signed call URL can be asked for: the API key is set or the CLI is installed."""
+    return bool(os.environ.get(key_env, "").strip()) or cli_path() is not None
+
+
+def start_message(voice_id: str = "") -> dict[str, Any]:
+    """The first message of a call (conversation_initiation_client_data)."""
+    start: dict[str, Any] = {"type": "conversation_initiation_client_data"}
+    if voice_id:
+        start["conversation_config_override"] = {"tts": {"voice_id": voice_id}}
+    return start
+
+
+def after_start(context: str = "", opening: str = "") -> list[dict[str, Any]]:
+    """What follows conversation_initiation_metadata: the context, then the hidden opening."""
+    out: list[dict[str, Any]] = []
+    if context:
+        out.append({"type": "contextual_update", "text": context})
+    if opening:
+        out.append({"type": "user_message", "text": opening})
+    return out
 
 
 async def _sign_with_key(agent_id: str, key: str) -> dict:
@@ -147,16 +196,11 @@ async def run_call(
     url = await _signed_url(agent_id, key_env)
     try:
         async with connect(url, proxy=None, open_timeout=CONNECT_TIMEOUT, close_timeout=1, logger=socket_log) as ws:
-            start: dict[str, Any] = {"type": "conversation_initiation_client_data"}
-            if voice_id:
-                start["conversation_config_override"] = {"tts": {"voice_id": voice_id}}
-            await ws.send(json.dumps(start))
+            await ws.send(json.dumps(start_message(voice_id)))
             async with asyncio.timeout(CONNECT_TIMEOUT):
                 rate = await _audio_format(ws)
-            if context:
-                await _send(ws, "contextual_update", text=context)
-            if opening:
-                await _send(ws, "user_message", text=opening)
+            for message in after_start(context, opening):
+                await _send(ws, message.pop("type"), **message)
             await _stream(ws, mic, out, rate, connected, transcript, tool, initial_audio, playback_speed, heard_user)
     except (OSError, TimeoutError, WebSocketException):
         raise CallError("The call to ElevenLabs disconnected or could not connect.") from None
@@ -164,7 +208,42 @@ async def run_call(
         raise CallError("ElevenLabs sent an invalid call message.") from None
 
 
-async def _event(ws: ClientConnection) -> dict:
+async def run_relayed_call(
+    sock: CallSocket, *,
+    connected: Connected,
+    transcript: Transcript,
+    tool: CallTool | None = None,
+    heard_user: bool = False,
+) -> None:
+    """A call whose WebSocket and audio another device holds (a phone): sock yields the
+    ElevenLabs events it relays, from conversation_initiation_metadata on, and carries
+    Omi's answers back. Transcripts, tools and the call link work as in run_call; a tool
+    still running when the call ends finishes, and its result goes nowhere."""
+    try:
+        try:
+            async with asyncio.timeout(CONNECT_TIMEOUT):
+                await _audio_format(sock)
+        except TimeoutError:
+            raise CallError("The phone's call to ElevenLabs did not start.") from None
+        except ConnectionClosedOK:
+            return  # hung up before it started
+        tools = _CallTools(sock, tool, keep_running=True)
+        tools.heard_user = heard_user
+        await connected(_link(sock, tools, transcript))
+        try:
+            while True:
+                try:
+                    event = await _event(sock)
+                    await _on_event(event, transcript, tools)  # may answer a tool into a closed call
+                except ConnectionClosedOK:
+                    return
+        finally:
+            await tools.close()
+    except (KeyError, TypeError, ValueError):
+        raise CallError("ElevenLabs sent an invalid call message.") from None
+
+
+async def _event(ws: CallSocket) -> dict:
     # Handle application pings even before audio starts.
     while True:
         event = json.loads(await ws.recv())
@@ -178,18 +257,34 @@ async def _event(ws: ClientConnection) -> dict:
             return event
 
 
-async def _audio_format(ws: ClientConnection) -> int:
+async def _audio_format(ws: CallSocket) -> int:
     while True:
         event = await _event(ws)
         if event.get("type") == "conversation_initiation_metadata":
             break
     meta = event["conversation_initiation_metadata_event"]
     fmt = meta["agent_output_audio_format"]
-    if meta["user_input_audio_format"] != f"pcm_{SAMPLE_RATE}" or fmt not in (
-        "pcm_8000", "pcm_16000", "pcm_22050", "pcm_24000", "pcm_32000", "pcm_44100", "pcm_48000",
-    ):
+    if meta["user_input_audio_format"] != f"pcm_{SAMPLE_RATE}" or fmt not in OUTPUT_FORMATS:
         raise CallError("Set the ElevenLabs agent's input to 16 kHz PCM and its output to PCM.")
     return int(fmt.removeprefix("pcm_"))
+
+
+def _link(ws: CallSocket, tools: _CallTools, transcript: Transcript) -> CallLink:
+    async def send_text(text: str) -> None:
+        try:
+            await _send(ws, "user_message", text=text)
+        except (TimeoutError, WebSocketException) as exc:
+            raise CallError("Omi could not send your message to the live call.") from exc
+        tools.heard_user = True
+        await transcript("user", text)
+
+    async def notify(text: str) -> None:
+        try:
+            await _send(ws, "user_message", text=text)
+        except (TimeoutError, WebSocketException) as exc:
+            raise CallError("Omi could not pass the news to the live call.") from exc
+
+    return CallLink(send_text, notify)
 
 
 async def _stream(
@@ -204,22 +299,7 @@ async def _stream(
             raise CallError("Omi could not open the microphone for the ElevenLabs call.") from None
         tools = _CallTools(ws, tool)
         tools.heard_user = heard_user
-
-        async def send_text(text: str) -> None:
-            try:
-                await _send(ws, "user_message", text=text)
-            except (TimeoutError, WebSocketException) as exc:
-                raise CallError("Omi could not send your message to the live call.") from exc
-            tools.heard_user = True
-            await transcript("user", text)
-
-        async def notify(text: str) -> None:
-            try:
-                await _send(ws, "user_message", text=text)
-            except (TimeoutError, WebSocketException) as exc:
-                raise CallError("Omi could not pass the news to the live call.") from exc
-
-        await connected(CallLink(send_text, notify))
+        await connected(_link(ws, tools, transcript))
         capture = asyncio.create_task(_send_audio(ws, mic, initial_audio))
         receive = asyncio.create_task(_receive_audio(ws, out, rate, transcript, tools, playback_speed))
         try:
@@ -235,7 +315,7 @@ async def _stream(
         await asyncio.gather(out.stop(), mic.stop(), return_exceptions=True)
 
 
-async def _send(ws: ClientConnection, kind: str, **fields: Any) -> None:
+async def _send(ws: CallSocket, kind: str, **fields: Any) -> None:
     async with asyncio.timeout(5):
         await ws.send(json.dumps({"type": kind, **fields}))
 
@@ -260,11 +340,14 @@ async def _send_audio(ws: ClientConnection, mic: AudioIn, initial_audio: np.ndar
 
 
 class _CallTools:
-    """Run one local tool at a time without blocking audio or WebSocket keepalives."""
+    """Run one local tool at a time without blocking audio or WebSocket keepalives.
+    keep_running: a tool still running when the call ends finishes instead of being
+    cancelled (a phone call, whose end Omi does not decide)."""
 
-    def __init__(self, ws: ClientConnection, handler: CallTool | None) -> None:
+    def __init__(self, ws: CallSocket, handler: CallTool | None, *, keep_running: bool = False) -> None:
         self.ws = ws
         self.handler = handler
+        self.keep_running = keep_running
         self.heard_user = False
         self.seen: set[str] = set()
         self.pending: asyncio.Task[None] | None = None
@@ -304,9 +387,18 @@ class _CallTools:
         await _send(self.ws, "client_tool_result", tool_call_id=call_id, result=result.text, is_error=not result.ok)
 
     async def close(self) -> None:
-        if self.pending is not None:
-            self.pending.cancel()
-            await asyncio.gather(self.pending, return_exceptions=True)
+        if self.pending is None:
+            return
+        if self.keep_running:
+            self.pending.add_done_callback(_log_failure)
+            return
+        self.pending.cancel()
+        await asyncio.gather(self.pending, return_exceptions=True)
+
+
+def _log_failure(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        log.error("a call tool failed after its call ended: %s", task.exception())
 
 
 async def _receive_audio(
@@ -384,12 +476,19 @@ async def _play_response(
             flush_at = None
             await out.stop()
             playing = False
-        elif kind == "user_transcript":
-            message = event["user_transcription_event"]["user_transcript"]
-            if isinstance(message, str) and message.strip():
-                tools.heard_user = True
-                await transcript("user", message)
-        elif kind == "agent_response":
-            await transcript("assistant", event["agent_response_event"]["agent_response"])
-        elif kind == "client_tool_call":
-            await tools.receive(event["client_tool_call"])
+        else:
+            await _on_event(event, transcript, tools)
+
+
+async def _on_event(event: dict, transcript: Transcript, tools: _CallTools) -> None:
+    """What both kinds of call do with an event that is not audio: captions and tools."""
+    kind = event.get("type")
+    if kind == "user_transcript":
+        message = event["user_transcription_event"]["user_transcript"]
+        if isinstance(message, str) and message.strip():
+            tools.heard_user = True
+            await transcript("user", message)
+    elif kind == "agent_response":
+        await transcript("assistant", event["agent_response_event"]["agent_response"])
+    elif kind == "client_tool_call":
+        await tools.receive(event["client_tool_call"])

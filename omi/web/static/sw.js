@@ -1,12 +1,20 @@
 // Lets the page be added to the home screen and open while the PC is away.
 // Network first, so a running daemon always serves the current page.
 
-const CACHE = "omi-v2";
+const CACHE = "omi-v3";
 const SHELL = ["/", "/style.css", "/theme.css", "/app.js", "/mic-worklet.js", "/manifest.webmanifest",
   "/icon.svg", "/icon-192.png", "/icon-512.png"];
+// The mascot's runtime and looks. Cached one by one, so a look that is missing does not
+// stop the page from installing; any other /mascot/ file is cached when first fetched.
+const MASCOT = ["mascot", "runtime", "parts", "omi", "owl", "terminal", "butler", "sticky", "cat", "ghost", "dog"]
+  .map((name) => `/mascot/${name}.js`);
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(SHELL).then(() => Promise.allSettled(MASCOT.map((url) => c.add(url)))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener("activate", (e) => {

@@ -16,6 +16,10 @@ an earlier unlock before it gets anything else. Once unlocked, its turns play th
 on the phone (PhoneOut), never on the PC speakers, and it sees every session event like
 a subscriber. It can talk hands-free (voice mode, omi.web.voice) and, after a drop,
 catch up on what it missed from the daemon's numbered event ring (sync).
+
+Its Call button places a live ElevenLabs call straight from the phone when live calls
+are set up (omi.web.phone_call: the phone holds the socket and the audio, the PC the
+rest), and otherwise turns on voice mode, so one button talks to Omi either way.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import socket
 import struct
@@ -37,8 +42,12 @@ import numpy as np
 
 from omi.config import WebConfig
 from omi.daemon import CALL_BUSY
+from omi.daemon import RequestError as DaemonRequestError
+from omi.elevenlabs import HOST as CALL_HOST
+from omi.elevenlabs import CallError
 from omi.protocol import WEB_AUDIO_HEADER, WEB_AUTH_COMMANDS, WEB_COMMANDS
 from omi.web.passkey import CHALLENGE_TTL_S, MAX_FAILURES, AuthError, Passkeys, PhoneStore, b64url, dns_name
+from omi.web.phone_call import PhoneCall
 from omi.web.voice import PhoneVoice, VoiceSeat
 from omi.web.websocket import WebSocket, accept_key
 
@@ -60,11 +69,28 @@ FILES = {
     "/icon-192.png": ("icon-192.png", "image/png"),
     "/icon-512.png": ("icon-512.png", "image/png"),
 }
-HEADERS = {
-    "Content-Security-Policy": (
-        "default-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; "
+MASCOT_DIR = STATIC / "mascot"
+MASCOT_FILE = re.compile(r"[a-z0-9-]+\.js")  # /mascot/<name>.js: one level, no dots or slashes
+CALL_ORIGIN = re.compile(r"wss?://[A-Za-z0-9.-]+(:[0-9]{1,5})?|wss?://\[[0-9A-Fa-f:]+\](:[0-9]{1,5})?")
+
+
+def content_policy(call_hosts: Collection[str] = ()) -> str:
+    """The page's CSP. Besides the page itself it may only connect to ElevenLabs for a
+    phone call (and to web.call_hosts, test servers standing in for it)."""
+    connect = ["'self'", f"wss://{CALL_HOST}"]
+    for host in call_hosts:
+        origin = host.strip().rstrip("/")
+        origin = origin if "://" in origin else f"wss://{origin}"
+        if CALL_ORIGIN.fullmatch(origin) and origin not in connect:
+            connect.append(origin)
+    return (
+        f"default-src 'self'; connect-src {' '.join(connect)}; img-src 'self'; style-src 'self'; script-src 'self'; "
         "worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    ),
+    )
+
+
+HEADERS = {
+    "Content-Security-Policy": content_policy(),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "microphone=(self)",
@@ -309,6 +335,14 @@ class RequestError(Exception):
     pass
 
 
+def _call_event(call_id: int | None, **fields: Any) -> dict[str, Any]:
+    """A "call" event for a phone, numbered with the call id it sent (if any)."""
+    ev: dict[str, Any] = {"event": "call", **fields}
+    if call_id is not None:
+        ev["id"] = call_id
+    return ev
+
+
 class WebClient:
     """One phone's WebSocket. Duck-types the daemon's Conn (send, abort) so it can sit in
     the daemon's subscriber set and get every event, but only once it is unlocked.
@@ -320,7 +354,7 @@ class WebClient:
 
     def __init__(self, daemon: Daemon, ws: WebSocket, login: str, *, device: str = "",
                  origins: Collection[str] = (), passkeys: Passkeys | None = None,
-                 seat: VoiceSeat | None = None) -> None:
+                 seat: VoiceSeat | None = None, call_hosts: Collection[str] = ()) -> None:
         self.daemon = daemon
         self.ws = ws
         self.login = login
@@ -340,6 +374,13 @@ class WebClient:
         self._queue: asyncio.Queue[str | bytes | None] = asyncio.Queue(OUTBOX_LIMIT)
         self._pump = asyncio.create_task(self._run_pump())
         self._voice_loading: asyncio.Task[None] | None = None  # voice_start loading the detector
+        self.call_hosts = tuple(call_hosts)  # web.call_hosts, for tests
+        self.call: PhoneCall | None = None  # this phone's live ElevenLabs call
+        self.call_mode: str | None = None  # "phone" (its own ElevenLabs call) or "pc" (voice mode)
+        self._pc_call_id: int | None = None  # the phone's number for its "pc" mode call
+        self._fallback: asyncio.Task[None] | None = None  # voice mode after a call could not be signed
+        self._session = ""  # the unlock session (survives resumes): this phone, reconnected
+        self._persona = ""  # the mascot look this phone was last told about
         # auth state of this connection
         self._challenge: tuple[bytes, str, float] | None = None  # (bytes, "get"|"create", expires)
         self._paired = False  # a pairing code was accepted: a register may follow
@@ -356,13 +397,25 @@ class WebClient:
             "voice_start": self._cmd_voice_start,
             "voice_stop": self._cmd_voice_stop,
             "sync": self._cmd_sync,
+            "call_start": self._cmd_call_start,
+            "call_end": self._cmd_call_end,
+            "call_event": self._cmd_call_event,
+            "call_state": self._cmd_call_state,
         }
 
     # Conn interface: events reach the phone only once it is unlocked
     def send(self, obj: dict[str, Any]) -> bool:
         if not self.unlocked:
             return not self.closed
+        if obj.get("event") == "settings":
+            self._persona_changed(obj.get("ui"))
         return self._put(json.dumps(obj))
+
+    def _persona_changed(self, ui: Any) -> None:
+        persona = ui.get("mascot") if isinstance(ui, dict) else None
+        if isinstance(persona, str) and persona and persona != self._persona:
+            self._persona = persona
+            self._put(json.dumps({"event": "mascot", "persona": persona}))
 
     def send_bytes(self, data: bytes) -> bool:
         if not self.unlocked:
@@ -459,6 +512,7 @@ class WebClient:
                     break
         finally:
             keepalive.cancel()
+            self._park_call()  # first, so nothing meant for its call is lost meanwhile
             self.unlocked = False
             self._mute()
             await self._leave()
@@ -493,13 +547,19 @@ class WebClient:
         """Unlocked: become a subscriber and say hello."""
         s = self.session
         self.daemon._subs.add(self)
+        self._persona = self.daemon.cfg.ui.mascot
         self.send({"event": "hello", "name": self.daemon.cfg.name, "state": s.state.value,
-                   "confirm": s.pending_confirm, "ready": self.daemon.ready.is_set(), "jobs": worker_jobs(s)})
+                   "confirm": s.pending_confirm, "ready": self.daemon.ready.is_set(), "jobs": worker_jobs(s),
+                   "mascot": self._persona, "call": self.daemon.in_voice_call})
 
     async def _leave(self) -> None:
         """Stop being a subscriber and let go of a half-said utterance (locked or gone).
         Turns already running finish on the PC."""
         await self._voice_off("disconnected")  # a lock turns it off first
+        self._park_call()
+        if self._fallback is not None:
+            self._fallback.cancel()
+            self._fallback = None
         self.daemon._subs.discard(self)
         self._cancel_limit()
         if self._owns_utterance():
@@ -528,7 +588,7 @@ class WebClient:
             return
         if not self.unlocked:
             raise RequestError("locked")
-        if self.daemon.in_voice_call and cmd in ("ptt_start", "ptt_stop", "say", "stop", "voice_start"):
+        if self.daemon.in_voice_call and cmd in ("ptt_start", "ptt_stop", "stop", "voice_start"):
             raise RequestError(CALL_BUSY)
         await self._commands[cmd](req)
 
@@ -604,6 +664,7 @@ class WebClient:
             self._send_auth(str(exc))
             return
         self._token, self._failures, self._challenge = digest, 0, None
+        self._session = pk.session(digest)
         self.unlocked = True
         self._reply({"event": "unlocked", "token": token, "lock_after_s": pk.lock_after_s})
         self._join()
@@ -619,8 +680,10 @@ class WebClient:
         if self.passkeys is None or not self.unlocked:
             return
         await self._voice_off("stopped")  # while the phone can still be told
+        await self._end_call("locked")
         self.passkeys.forget(self._token)
         self._token = None
+        self._session = ""
         self.unlocked = False
         self._mute()
         await self._leave()
@@ -659,6 +722,16 @@ class WebClient:
             raise RequestError("say needs non-empty text")
         if len(text) > MAX_SAY_CHARS:
             raise RequestError(f"say text is limited to {MAX_SAY_CHARS} characters")
+        if self.daemon.in_voice_call:  # typed during a call: it goes into the call
+            link = self.daemon._call_link
+            if link is None:
+                raise RequestError(CALL_BUSY)
+            try:
+                await link.say(text.strip())
+            except CallError as exc:
+                raise RequestError(str(exc)) from None
+            self.send({"event": "done", "ok": True, "reply": "", "timing": {}, "cancelled": False, "call": True})
+            return
         self._spawn(self._turn(text))
 
     async def _cmd_stop(self, req: dict[str, Any]) -> None:
@@ -697,6 +770,7 @@ class WebClient:
             await holder._voice_off("disconnected")  # a dropped phone whose leaving is still under way
         if seat.holder is not None and seat.holder is not self:
             self.send({"event": "voice", "phase": "off", "reason": "busy"})
+            self._pc_call_over("busy")
             return
         seat.holder = self
         self._cancel_limit()
@@ -723,7 +797,9 @@ class WebClient:
             return
         if detector is None or self.daemon.in_voice_call:  # or a call started while it loaded
             seat.holder = None
-            self.send({"event": "voice", "phase": "off", "reason": "error" if detector is None else "busy"})
+            reason = "error" if detector is None else "busy"
+            self.send({"event": "voice", "phase": "off", "reason": reason})
+            self._pc_call_over(reason)
             return
         self.voice = PhoneVoice(self, detector, max_samples=int(MAX_UTTERANCE_S * 16000), on_end=self._voice_off)
         self.voice.start()
@@ -750,6 +826,140 @@ class WebClient:
             await voice.close()
         log.info("phone voice mode off: %s", reason)
         self.send({"event": "voice", "phase": "off", "reason": reason})
+        self._pc_call_over(reason)
+
+    # --- unlocked: the Call button ---------------------------------------------------
+
+    async def _cmd_call_start(self, req: dict[str, Any]) -> None:
+        """A live ElevenLabs call from this phone, or voice mode on the PC when live
+        calls are not set up. One call at a time, across the PC and every phone."""
+        call_id = req.get("id")
+        if not isinstance(call_id, int) or isinstance(call_id, bool):
+            call_id = None
+        await self._hang_up_left_over()
+        d = self.daemon
+        holder = self.seat.holder
+        if holder is not None and holder is not self and holder.closed:
+            await holder._voice_off("disconnected")  # a dropped phone whose leaving is still under way
+        if d.in_voice_call or (self.seat.holder is not None and self.seat.holder is not self):
+            self.send(_call_event(call_id, phase="off", reason="busy"))
+            return
+        if not d.live_calls_ready:
+            self._voice_mode(call_id)
+            await self._cmd_voice_start(req)
+            return
+        call = PhoneCall(self, self.call_hosts, owner=self._session, call_id=call_id)
+        self.call, self.call_mode = call, "phone"
+        try:
+            await d.start_phone_call(call)
+        except DaemonRequestError as exc:
+            self.call = self.call_mode = None
+            busy = d.in_voice_call or not d.quiet()
+            self.send(call.event(phase="off", reason="busy" if busy else "error", text=str(exc)))
+            return
+        log.info("phone call starting")
+
+    async def _hang_up_left_over(self) -> None:
+        """A phone asks for a call only when it has none, so a call the PC still holds
+        for it (just ending, or waiting for it after a drop) is over: finish it first."""
+        if self.call_mode == "pc":
+            await self._voice_off("stopped")
+        d = self.daemon
+        left = d.call_transport
+        if isinstance(left, PhoneCall) and (left.client is self or self._owns(left)):
+            left.close("replaced")  # its "end" carries its own call id: the phone ignores it
+            if d.call_is(left):
+                await d._stop_voice_call()
+
+    def _voice_mode(self, call_id: int | None) -> None:
+        self.call_mode, self._pc_call_id = "pc", call_id
+        self.send(_call_event(call_id, phase="connect", mode="pc"))
+
+    async def _cmd_call_end(self, req: dict[str, Any]) -> None:
+        if self.call_mode == "pc":
+            await self._voice_off("stopped")
+        elif self.call is not None or self._claim_call() is not None:
+            await self._end_call("stopped")
+
+    async def _cmd_call_event(self, req: dict[str, Any]) -> None:
+        call = self.call or self._claim_call()
+        if call is None:
+            return  # late, after the call ended: the call_state that comes with it gets the answer
+        try:
+            call.feed(req.get("event"))
+        except ValueError as exc:
+            raise RequestError(str(exc)) from None
+
+    async def _cmd_call_state(self, req: dict[str, Any]) -> None:
+        call = self.call or self._claim_call()
+        if call is None:
+            if req.get("phase") == "active":
+                # A phone back from a drop whose call the PC let go: it must hang up.
+                call_id = req.get("id")
+                self.send(_call_event(call_id if isinstance(call_id, int) else None, phase="end", reason="gone"))
+            return
+        try:
+            call.state(req.get("phase"), req.get("reason", ""))
+        except ValueError as exc:
+            raise RequestError(str(exc)) from None
+
+    def _owns(self, call: PhoneCall) -> bool:
+        return bool(self._session) and call.owner == self._session
+
+    def _claim_call(self) -> PhoneCall | None:
+        """This phone back on a new connection, still in the call it had: take it over."""
+        call = self.daemon.call_transport
+        if not isinstance(call, PhoneCall) or call.ended.is_set() or call.client is self or not self._owns(call):
+            return None
+        self._adopt(call)
+        return call
+
+    def _adopt(self, call: PhoneCall) -> None:
+        old = call.client
+        if old is not None and old.call is call:
+            old.call = old.call_mode = None
+        self.call, self.call_mode = call, "phone"
+        call.attach(self)
+
+    def _park_call(self) -> None:
+        """This connection is going: its call waits for the phone to come back, or ends."""
+        call = self.call
+        if call is None:
+            return
+        self.call = self.call_mode = None
+        if call.client is self:
+            call.detach()
+
+    async def _end_call(self, reason: str) -> None:
+        """End this phone's live call on the PC (tools already running finish)."""
+        call = self.call
+        if call is None:
+            return
+        call.close(reason)
+        if self.daemon.call_is(call):
+            await self.daemon._stop_voice_call()
+
+    def call_over(self, call: PhoneCall, error: str = "") -> None:
+        """The daemon's call controller is done with this phone's call."""
+        if self.call is not call:
+            return
+        self.call = self.call_mode = None
+        if call.unsigned and error and self.listening:
+            # No signed URL (ElevenLabs unreachable, the key or CLI login gone): the same
+            # Call goes on as voice mode on the PC.
+            log.warning("phone call: no call URL from ElevenLabs (%s); using voice mode on the PC", error)
+            self._voice_mode(call.call_id)
+            self._fallback = asyncio.create_task(self._cmd_voice_start({}))
+            return
+        ev = call.event(phase="end")
+        if error:
+            ev["error"] = error
+        self.send(ev)
+
+    def _pc_call_over(self, reason: str) -> None:
+        if self.call_mode == "pc":
+            self.call_mode = None
+            self.send(_call_event(self._pc_call_id, phase="end", reason=reason))
 
     # --- unlocked: catching up after a drop ------------------------------------------
 
@@ -861,6 +1071,7 @@ class WebServer:
         self.peer_ok = peer_ok or (lambda sock: peer_uid(sock) == cfg.proxy_uid)
         self.host = host
         self.port = cfg.port
+        self.headers = {**HEADERS, "Content-Security-Policy": content_policy(cfg.call_hosts)}
         self.clients: set[WebClient] = set()
         self.voice = VoiceSeat()  # one phone at a time talks hands-free
         # The page's own origins: web.origins plus what `tailscale serve` publishes. One set,
@@ -1026,16 +1237,21 @@ class WebServer:
                 writer.close()
 
     async def _static(self, req: Request, writer: asyncio.StreamWriter) -> None:
+        h = self.headers
+        mascot = req.path.removeprefix("/mascot/") if req.path.startswith("/mascot/") else None
         if req.path == "/theme.css":
             body = (await asyncio.to_thread(theme_css, self.cfg.theme)).encode()
             ctype = "text/css; charset=utf-8"
         elif req.path in FILES:
             name, ctype = FILES[req.path]
             body = await asyncio.to_thread((STATIC / name).read_bytes)
+        elif mascot is not None and MASCOT_FILE.fullmatch(mascot) and (MASCOT_DIR / mascot).is_file():
+            body = await asyncio.to_thread((MASCOT_DIR / mascot).read_bytes)
+            ctype = "text/javascript; charset=utf-8"
         else:
-            await _respond(writer, 404, b"not found", keep=True)
+            await _respond(writer, 404, b"not found", keep=True, headers=h)
             return
-        await _respond(writer, 200, body, ctype, keep=True, head=req.method == "HEAD")
+        await _respond(writer, 200, body, ctype, keep=True, head=req.method == "HEAD", headers=h)
 
     async def _websocket(self, req: Request, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         h = req.headers
@@ -1060,7 +1276,7 @@ class WebServer:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         client = WebClient(self.daemon, WebSocket(reader, writer), h.get(LOGIN_HEADER, ""),
                            device=str(forwarded_for(req) or ""), origins=self.origins,
-                           passkeys=self.passkeys, seat=self.voice)
+                           passkeys=self.passkeys, seat=self.voice, call_hosts=self.cfg.call_hosts)
         self.clients.add(client)
         try:
             await client.serve()
@@ -1070,11 +1286,11 @@ class WebServer:
 
 async def _respond(
     writer: asyncio.StreamWriter, status: int, body: bytes, ctype: str = "text/plain; charset=utf-8",
-    keep: bool = False, head: bool = False,
+    keep: bool = False, head: bool = False, headers: dict[str, str] = HEADERS,
 ) -> None:
     reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed"}[status]
     lines = [f"HTTP/1.1 {status} {reason}", f"Content-Type: {ctype}", f"Content-Length: {len(body)}",
              f"Connection: {'keep-alive' if keep else 'close'}"]
-    lines += [f"{k}: {v}" for k, v in HEADERS.items()]
+    lines += [f"{k}: {v}" for k, v in headers.items()]
     writer.write(("\r\n".join(lines) + "\r\n\r\n").encode() + (b"" if head else body))
     await writer.drain()

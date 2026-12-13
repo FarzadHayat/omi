@@ -29,7 +29,7 @@ import struct
 from collections.abc import Awaitable, Callable
 from time import monotonic, time
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import soundfile as sf
@@ -81,6 +81,7 @@ REDIAL_WAIT_S = 10.0  # switch anyway after this long
 REDIAL_HISTORY = 20  # messages carried into the call in the new voice
 CALL_SPEAKING_TAIL_S = 0.25  # the mascot keeps talking this long past the last audio
 CALL_THINKING_MAX_S = 8.0  # a call shows Omi thinking at most this long after a request
+CALL_TEXT_MAX = 4000  # one call caption kept in history and memory, in characters
 CALL_WAITS = (
     " When you start background work (delegate, t3_start, t3_send), say briefly that Omi will tell the user when it"
     " is done. Don't stay on the line waiting for it: Omi reports the result itself, in this call if it is still"
@@ -165,6 +166,61 @@ class _Heard:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.out, name)
+
+
+class CallTransport(Protocol):
+    """Where a live ElevenLabs call's socket and audio are. The daemon's call controller
+    (Daemon._run_voice_call) does the rest the same way for every transport: context,
+    voice, opening, tools and confirmations, transcripts into memory, finished-work news,
+    hang-up, the mascot. DesktopCall is the PC's own; omi.web.phone_call.PhoneCall is a
+    phone that holds the socket and relays its events."""
+
+    kind: str  # "desktop" or "phone"
+    redials: bool  # can call back in a new voice mid-call
+    speaks_here: bool  # the agent's voice plays through `out`, so it shows when Omi talks
+
+    def output(self, changed: Callable[[], Awaitable[None]]) -> _Heard: ...
+
+    async def run(self, agent_id: str, key_env: str, out: _Heard, *, connected: Any, transcript: Any,
+                  tool: Any, context: str, voice_id: str, opening: str, heard_user: bool) -> None: ...
+
+    def done(self, error: str) -> None:
+        """The call is over (error is empty when it ended normally)."""
+
+
+class DesktopCall:
+    """The PC holds the call: its microphone, its speakers and the ElevenLabs socket."""
+
+    kind = "desktop"
+    redials = True
+    speaks_here = True
+
+    def __init__(self, daemon: Daemon, quiet: bool, initial_audio: np.ndarray | None) -> None:
+        self.daemon = daemon
+        self.quiet = quiet
+        self.initial_audio = initial_audio  # what the user said that started the call
+
+    def output(self, changed: Callable[[], Awaitable[None]]) -> _Heard:
+        from omi.audio.file import NullOut
+
+        return _Heard(NullOut() if self.quiet else self.daemon.session.out, changed)
+
+    async def run(self, agent_id: str, key_env: str, out: _Heard, *, connected: Any, transcript: Any,
+                  tool: Any, context: str, voice_id: str, opening: str, heard_user: bool) -> None:
+        from omi import elevenlabs
+
+        assert self.daemon.call_mic is not None
+        mic = self.daemon.call_mic()  # a fresh one each time: a closed call stops its microphone
+        initial, self.initial_audio = self.initial_audio, None
+        await elevenlabs.run_call(
+            agent_id, key_env, mic, out, connected=connected, transcript=transcript,
+            tool=tool, context=context, initial_audio=initial,
+            playback_speed=lambda: 1.0 if self.quiet else self.daemon.cfg.tts.speed,
+            voice_id=voice_id, opening=opening, heard_user=heard_user,
+        )
+
+    def done(self, error: str) -> None:
+        pass
 
 
 KOKORO_VOICES = ("af_heart", "af_bella", "am_adam", "bf_emma", "bm_george")
@@ -371,6 +427,9 @@ class Daemon:
         self._call_redial = asyncio.Event()  # the voice changed mid-call: reconnect in it
         self._call_voice_ok = False  # the agent lets Omi pick the call's voice
         self._call_task: asyncio.Task[None] | None = None
+        self._call_transport: CallTransport | None = None  # where the running call's audio is
+        # Tools a call started that outlive it (a phone call ends without waiting for them).
+        self._call_tools: set[asyncio.Task[Any]] = set()
         self._call_link: CallLink | None = None
         self._t3_watch = T3Watch()  # T3 Code threads a call started, until each is done
         self._threads_watch: asyncio.Task[None] | None = None
@@ -526,7 +585,8 @@ class Daemon:
         """Nothing a restart would cut: no turn, speech, question or request being spoken.
         An open call mic that has heard nothing yet counts as quiet; the call resumes."""
         s = self.session
-        if self.in_voice_call or self._listening or s._turn is not None or s.pending_confirm is not None:
+        if (self.in_voice_call or self._listening or s._turn is not None or s.pending_confirm is not None
+                or self._call_tools):
             return False
         if s.state is State.IDLE:
             return s._utt is None
@@ -565,6 +625,9 @@ class Daemon:
             self._server.close()
         self._stopping.set()
         await self._stop_voice_call()
+        for task in list(self._call_tools):
+            task.cancel()
+        await asyncio.gather(*self._call_tools, return_exceptions=True)
         self.overlay.close()
         capture.attach(None)
         for c in list(self._subs):
@@ -932,30 +995,59 @@ class Daemon:
         except CallError as exc:
             raise RequestError(str(exc)) from None
 
-    async def _start_voice_call(self, *, quiet: bool, initial_audio: np.ndarray | None = None) -> None:
+    @property
+    def live_calls_ready(self) -> bool:
+        """A live ElevenLabs call can be placed: the talker is ElevenLabs with live calls
+        on, an agent is set, and a call URL can be signed (API key or CLI)."""
+        from omi.elevenlabs import can_sign
+
+        return (self.live_elevenlabs and bool(self.cfg.elevenlabs.agent_id.strip())
+                and can_sign(self.cfg.elevenlabs.api_key_env))
+
+    async def start_phone_call(self, transport: CallTransport) -> None:
+        """A call whose audio and ElevenLabs socket are on a phone. RequestError when
+        another call runs or Omi is busy."""
+        if self.in_voice_call:
+            raise RequestError(CALL_BUSY)
+        await self._start_voice_call(quiet=True, transport=transport)
+
+    def call_is(self, transport: Any) -> bool:
+        return self.in_voice_call and self._call_transport is transport
+
+    @property
+    def call_transport(self) -> CallTransport | None:
+        """The running call's transport (a phone's, to see whose call it is)."""
+        return self._call_transport
+
+    async def _start_voice_call(self, *, quiet: bool, initial_audio: np.ndarray | None = None,
+                                transport: CallTransport | None = None) -> None:
         if self.in_voice_call:
             return
         agent_id = self._voice_call_agent()
         key_env = self.cfg.elevenlabs.api_key_env
-        if self.call_mic is None:
-            raise RequestError("No desktop microphone is configured for ElevenLabs calls.")
-        if not quiet:
-            self._check_live_speed(self.cfg.tts.speed)
+        if transport is None:
+            if self.call_mic is None:
+                raise RequestError("No desktop microphone is configured for ElevenLabs calls.")
+            if not quiet:
+                self._check_live_speed(self.cfg.tts.speed)
         if (not self.ready.is_set() or self._stopping.is_set() or self.look_setup.running
                 or (initial_audio is None and not self.quiet())):
             raise RequestError("Omi is busy. Start the ElevenLabs call when it is ready.")
+        transport = transport or DesktopCall(self, quiet, initial_audio)
         self._call_stop.clear()
         self._call_error = ""
         self._call_phase = "connecting"
+        self._call_transport = transport
         self._call_task = asyncio.create_task(
-            self._run_voice_call(agent_id, key_env, quiet, initial_audio), name="omi-elevenlabs-call",
+            self._run_voice_call(agent_id, key_env, transport, initial_audio), name="omi-elevenlabs-call",
         )
         await self._emit_voice_call()
 
-    async def _run_voice_call(self, agent_id: str, key_env: str, quiet: bool, initial_audio: np.ndarray | None) -> None:
-        from omi.audio.file import NullOut
+    async def _run_voice_call(self, agent_id: str, key_env: str, transport: CallTransport,
+                              initial_audio: np.ndarray | None) -> None:
+        """The call controller: one live call, whatever its transport."""
         from omi.audio.wake import is_goodbye
-        from omi.elevenlabs import CallError, run_call
+        from omi.elevenlabs import CallError
 
         s = self.session
         opened = False
@@ -1008,11 +1100,14 @@ class Daemon:
         async def caption(role: str, text: str) -> None:
             nonlocal asked_at, thinking
             if isinstance(text, str) and text.strip():
-                text = redact(text)
+                text = redact(text[:CALL_TEXT_MAX])
                 s.record_call_message(role, text)
                 await self.broadcast({**transcript(role, text), "source": "elevenlabs"})
                 if role == "user" and is_goodbye(text):
                     self._call_stop.set()
+                if role == "assistant" and not transport.speaks_here and asked_at is not None:
+                    asked_at = None  # the phone plays the answer: it is no longer thinking
+                    await show()
                 if role == "user" and not (out is not None and out.playing):
                     asked_at = monotonic()
                     if thinking is not None:
@@ -1035,10 +1130,16 @@ class Daemon:
                 return ToolResult(False, "Use look_at_screen to ask about the screen.")
             await self.broadcast({"event": "tool", "phase": "start", "name": name})
             tools_running += 1
+            # Counted until it is done, even past the call's end: one action at a time.
+            task = asyncio.current_task()
+            if task is not None:
+                self._call_tools.add(task)
             await show()
             try:
                 result = await s.registry.call(name, args, confirm=confirm)
             finally:
+                if task is not None:
+                    self._call_tools.discard(task)
                 tools_running -= 1
                 await show()
             if result.ok and name in ("t3_start", "t3_send"):
@@ -1072,22 +1173,20 @@ class Daemon:
                 return
             await self.session.set_listening(True)
             listening = True
-            assert self.call_mic is not None
-            mic = self.call_mic()
-            out = _Heard(NullOut() if quiet else self.session.out, show)
+            out = transport.output(show)
             self._call_redial.clear()
             s.report_done = tell
             call_context, opening = context, ""
             while True:
-                call = asyncio.create_task(run_call(
-                    agent_id, key_env, mic, out, connected=connected, transcript=caption,
-                    tool=run_tool, context=call_context, initial_audio=initial_audio,
-                    playback_speed=lambda: 1.0 if quiet else self.cfg.tts.speed,
+                call = asyncio.create_task(transport.run(
+                    agent_id, key_env, out, connected=connected, transcript=caption,
+                    tool=run_tool, context=call_context,
                     voice_id=self.cfg.tts.elevenlabs_voice_id if self._call_voice_ok else "", opening=opening,
                     heard_user=bool(opening),
                 ))
                 stop = asyncio.create_task(self._call_stop.wait())
-                redial = asyncio.create_task(self._call_redial.wait())
+                # A phone keeps its call in the voice it started with; the next call uses the new one.
+                redial = asyncio.create_task(self._call_redial.wait() if transport.redials else asyncio.Event().wait())
                 try:
                     done, _ = await asyncio.wait((call, stop, redial), return_when=asyncio.FIRST_COMPLETED)
                     if call in done and not self._call_stop.is_set():
@@ -1105,8 +1204,7 @@ class Daemon:
                     break
                 self._call_redial.clear()
                 self._call_link = None
-                mic = self.call_mic()  # the closed call stopped its microphone
-                initial_audio = None
+                initial_audio = None  # the first call heard it
                 earlier = "\n".join(f"{m['role']}: {m['content']}" for m in s.history[-REDIAL_HISTORY:])
                 call_context = f"{context}\n\nThis call continues an earlier one. The conversation so far:\n{earlier}"
                 opening = VOICE_SWITCHED
@@ -1128,8 +1226,10 @@ class Daemon:
                 await s.stop()
                 s._after_idle()
             self._call_task = None
+            self._call_transport = None
             self._call_phase = "idle"
             await self._emit_voice_call()
+            transport.done(self._call_error)
             if self.wake is not None and not self._stopping.is_set():
                 try:
                     await self._sync_listener()
